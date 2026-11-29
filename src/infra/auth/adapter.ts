@@ -157,6 +157,68 @@ export class DevFixtureAdapter implements AuthAdapter {
         adminReverifiedAt: new Date(),
       },
     ],
+    [
+      // Admin allowlisted but WITHOUT MFA in this session — the
+      // negative admin path (requireAdmin must reject "requires MFA").
+      "fixture-admin-no-mfa",
+      {
+        userId: "00000000-0000-4000-8000-000000000003",
+        issuer: "dev-fixture",
+        authSubject: "fixture-admin",
+        displayName: "مسؤول تجريبي",
+        verified: true,
+        suspended: false,
+        isAdmin: true,
+        mfaVerified: false,
+        adminReverifiedAt: new Date(),
+      },
+    ],
+    [
+      // Admin with MFA but a STALE re-verification (1h ago) — the
+      // negative admin path (requireAdmin must reject "step-up").
+      "fixture-admin-stale",
+      {
+        userId: "00000000-0000-4000-8000-000000000003",
+        issuer: "dev-fixture",
+        authSubject: "fixture-admin",
+        displayName: "مسؤول تجريبي",
+        verified: true,
+        suspended: false,
+        isAdmin: true,
+        mfaVerified: true,
+        adminReverifiedAt: new Date(Date.now() - 60 * 60 * 1000),
+      },
+    ],
+    [
+      // A second buyer, for cross-user authorization tests.
+      "fixture-buyer-2",
+      {
+        userId: "00000000-0000-4000-8000-000000000004",
+        issuer: "dev-fixture",
+        authSubject: "fixture-buyer-2",
+        displayName: "مشترٍ تجريبي ثانٍ",
+        verified: true,
+        suspended: false,
+        isAdmin: false,
+        mfaVerified: false,
+        adminReverifiedAt: null,
+      },
+    ],
+    [
+      // A second organizer, for cross-owner authorization tests.
+      "fixture-organizer-2",
+      {
+        userId: "00000000-0000-4000-8000-000000000005",
+        issuer: "dev-fixture",
+        authSubject: "fixture-organizer-2",
+        displayName: "منظّم تجريبي ثانٍ",
+        verified: true,
+        suspended: false,
+        isAdmin: false,
+        mfaVerified: false,
+        adminReverifiedAt: null,
+      },
+    ],
   ]);
 
   async getActor(req: Request): Promise<Actor> {
