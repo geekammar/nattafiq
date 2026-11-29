@@ -15,6 +15,11 @@ const FIXTURES = [
   { id: "00000000-0000-4000-8000-000000000003", issuer: "dev-fixture", authSubject: "fixture-admin", displayName: "مسؤول تجريبي" },
   { id: "00000000-0000-4000-8000-000000000004", issuer: "dev-fixture", authSubject: "fixture-buyer-2", displayName: "مشترٍ تجريبي ثانٍ" },
   { id: "00000000-0000-4000-8000-000000000005", issuer: "dev-fixture", authSubject: "fixture-organizer-2", displayName: "منظّم تجريبي ثانٍ" },
+  // Third/fourth organizers — the refresh e2e suite (tests/e2e/b01-refresh.spec.ts)
+  // uses these so its group creations do not share the 5/24h per-account
+  // budget with b01.spec.ts (see docs/DEPLOYMENT.md §5 / spec headers).
+  { id: "00000000-0000-4000-8000-000000000006", issuer: "dev-fixture", authSubject: "fixture-organizer-3", displayName: "منظّم تجريبي ثالث" },
+  { id: "00000000-0000-4000-8000-000000000007", issuer: "dev-fixture", authSubject: "fixture-organizer-4", displayName: "منظّم تجريبي رابع" },
 ];
 
 /**
