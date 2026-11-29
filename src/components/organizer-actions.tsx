@@ -3,11 +3,15 @@
  * approve / reject participations, promote from waitlist, publish a new
  * offer version, create invitations (token shown ONCE), cancel the group.
  * Every mutation sends an Idempotency-Key; errors are shown inline and
- * never silently swallowed. After a successful action the page reloads
- * so the server-rendered roster reflects the new state.
+ * never silently swallowed. After a successful action the dashboard's
+ * server-rendered state (roster, exception summary, progress, current
+ * offer, lifecycle) is refreshed via router.refresh(), so it reflects
+ * the new state without a manual reload — and without a full page
+ * reload, so open form input elsewhere on the page is preserved.
  */
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import OfferFields, { emptyOffer, type OfferFormValue } from "./offer-fields";
@@ -21,12 +25,16 @@ type InvitationCreated = z.infer<typeof invitationCreatedDtoSchema>;
 function useAction() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const router = useRouter();
   async function run(id: string, fn: () => Promise<void>) {
     setError(null);
     setBusy(id);
     try {
       await fn();
-      window.location.reload();
+      // Re-fetch the server-rendered roster/summary from the server;
+      // the server value always wins. No full reload, so any other
+      // open form on the dashboard keeps its input.
+      router.refresh();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
     } finally {
@@ -120,6 +128,7 @@ export function NewOfferForm({
   const [offer, setOffer] = useState<OfferFormValue>(emptyOffer);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const router = useRouter();
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -152,7 +161,12 @@ export function NewOfferForm({
         method: "POST",
         body: { expectedRevision: groupRevision, offer: payload },
       });
-      window.location.reload();
+      // The submitted offer is saved, so the form closes and resets;
+      // the dashboard re-fetches from the server and shows the new
+      // offer version (title + version number) without a reload.
+      setOpen(false);
+      setOffer(emptyOffer);
+      router.refresh();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر نشر العرض الجديد.");
     } finally {
@@ -193,11 +207,46 @@ export function NewOfferForm({
   );
 }
 
+/**
+ * Copy text to the clipboard. Prefers the async Clipboard API; falls
+ * back to a temporary textarea + execCommand for contexts where the
+ * API is unavailable (insecure context, denied permission, older
+ * browser). Returns true only when the copy actually succeeded — the
+ * caller must not claim success otherwise.
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to the legacy fallback below.
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function InvitationCreator({ groupId }: { groupId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<InvitationCreated | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState(false);
+  const [revoked, setRevoked] = useState(false);
 
   async function create() {
     setError(null);
@@ -208,6 +257,7 @@ export function InvitationCreator({ groupId }: { groupId: string }) {
         body: {},
       });
       setCreated(data);
+      setRevoked(false);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر إنشاء الدعوة.");
     } finally {
@@ -217,14 +267,32 @@ export function InvitationCreator({ groupId }: { groupId: string }) {
 
   async function copy() {
     if (!created) return;
+    // The EXACT complete invitation URL — absolute, never the token
+    // alone and never a truncated/relative link.
     const url = `${window.location.origin}/invite/${created.token}`;
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      /* clipboard unavailable — the token stays visible below */
+    setCopyError(null);
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 3000);
+    } else {
+      setCopied(false);
+      setCopyError("تعذّر النسخ التلقائي. انسخ الرابط يدويًا من النص أعلاه — حدّد الرابط كاملًا ثم انسخه.");
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 3000);
+  }
+
+  async function revoke() {
+    if (!created) return;
+    setError(null);
+    setRevoking(true);
+    try {
+      await apiFetch<void>(`/api/v1/invitations/${created.id}/revoke`, { method: "POST", body: {} });
+      setRevoked(true);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "تعذّر إلغاء الدعوة.");
+    } finally {
+      setRevoking(false);
+    }
   }
 
   if (created) {
@@ -238,9 +306,33 @@ export function InvitationCreator({ groupId }: { groupId: string }) {
         <p className="mt-2 text-sm break-all" dir="ltr">
           {url}
         </p>
-        <button type="button" className="btn-primary mt-3" onClick={copy}>
-          {copied ? "تم النسخ ✓" : "نسخ رابط الدعوة"}
+        <button type="button" className="btn-primary mt-3" onClick={copy} disabled={revoked}>
+          {copied ? "تم نسخ رابط الدعوة" : "نسخ رابط الدعوة"}
         </button>
+        {copyError ? (
+          <p className="mt-2 text-sm font-bold text-danger" role="alert">
+            {copyError}
+          </p>
+        ) : null}
+        {revoked ? (
+          <p className="mt-2 text-sm font-bold" role="status">
+            تم إلغاء الدعوة — الرابط لم يعد صالحًا.
+          </p>
+        ) : (
+          <button
+            type="button"
+            className="btn-secondary mt-2 w-full"
+            onClick={revoke}
+            disabled={revoking}
+          >
+            {revoking ? "جارٍ الإلغاء…" : "إلغاء هذه الدعوة"}
+          </button>
+        )}
+        {error ? (
+          <p className="mt-2 text-sm font-bold text-danger" role="alert">
+            {error}
+          </p>
+        ) : null}
         <button
           type="button"
           className="btn-secondary mt-2 w-full"
@@ -271,6 +363,7 @@ export function CancelGroupForm({ groupId, groupRevision }: { groupId: string; g
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const router = useRouter();
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -282,7 +375,10 @@ export function CancelGroupForm({ groupId, groupRevision }: { groupId: string; g
         method: "POST",
         body: { expectedRevision: groupRevision, reason: reason.trim() },
       });
-      window.location.reload();
+      // The server page stops rendering this form once the group is
+      // cancelled; refresh so the lifecycle chip shows "ملغاة" and
+      // the cancel action disappears without a reload.
+      router.refresh();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر إلغاء المجموعة.");
     } finally {

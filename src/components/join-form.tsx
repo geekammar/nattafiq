@@ -3,10 +3,16 @@
  * capacity, deadline, offer version, and terms; the UI only reflects
  * those rules. Unknown/estimate offers never show a total as final:
  * the total is shown only for a FINAL offer with a unit price.
+ *
+ * After a successful join the page's server-rendered progress
+ * (reserved units / participant count) is refreshed via
+ * router.refresh(), so the new state shows without a manual reload.
+ * The success card itself is local client state and stays visible.
  */
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { formatMoneyMinor } from "./format";
@@ -42,6 +48,7 @@ export default function JoinForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<JoinResponse | null>(null);
+  const router = useRouter();
 
   const totalMinor =
     pricingKind === "FINAL" && unitPriceMinor !== null && extraPerUnitMinor !== null && extraPerParticipantMinor !== null
@@ -67,6 +74,10 @@ export default function JoinForm({
         },
       });
       setDone(data);
+      // Refresh the server-rendered progress/participant count so the
+      // page shows the new reservation without a manual reload. The
+      // success card above is local state and stays visible.
+      router.refresh();
     } catch (err) {
       if (err instanceof ApiClientError) {
         setError(err.code === "STALE_OFFER" ? "تغيّر العرض — حدّث الصفحة وحاول مجددًا." : err.message);

@@ -6,9 +6,16 @@
  * quantity clears the acceptance, and a new offer version requires an
  * explicit new acceptance. The UI therefore shows the acceptance state
  * against the CURRENT offer version id only — never a stale acceptance.
+ *
+ * After every successful mutation the page's server-rendered state
+ * (summary, acceptance banner, status chip) is refreshed via
+ * router.refresh(). That re-fetches the server components without
+ * remounting this client component, so unsaved input (e.g. the
+ * quantity field) is preserved. No full page reload, no manual reload.
  */
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { formatMoneyMinor } from "./format";
@@ -38,6 +45,7 @@ export default function ParticipationActions({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const router = useRouter();
 
   const acceptedCurrent =
     participation.acceptedOfferVersionId !== null &&
@@ -58,7 +66,11 @@ export default function ParticipationActions({
     setBusy(id);
     try {
       await fn();
-      window.location.reload();
+      // Re-fetch the server components (summary, acceptance banner,
+      // status chip) from the server. The server value always wins;
+      // this component is not remounted, so the quantity input keeps
+      // its value.
+      router.refresh();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
     } finally {

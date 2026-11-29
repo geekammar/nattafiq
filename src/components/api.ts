@@ -43,5 +43,8 @@ export async function apiFetch<T>(
       err?.fieldErrors,
     );
   }
+  // 204 (e.g. revoke) carries no body — res.json() above resolved to
+  // null, and reading `.data` off it would throw.
+  if (res.status === 204 || json === null) return undefined as T;
   return (json as { data: T }).data;
 }

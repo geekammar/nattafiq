@@ -3,12 +3,39 @@
  * neutral (reveals nothing about the group before approval); redeeming
  * creates a PENDING_APPROVAL participation — no access before the
  * organizer approves.
+ *
+ * Error wording: the redeem API deliberately collapses invalid /
+ * expired / revoked into one neutral NOT_FOUND (the server must not
+ * leak whether a token ever existed), so the UI cannot — and must not
+ * — distinguish those three cases. It CAN distinguish a malformed
+ * token: a token that fails the redeem schema (under 32 chars, e.g.
+ * a link copied incompletely) comes back as VALIDATION, and gets its
+ * own message telling the user to copy the full link.
  */
 "use client";
 
 import Link from "next/link";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
+
+/** Arabic, user-facing message for a redeem failure — never surfaces
+ *  the server's English message or any group data. */
+function redeemErrorMessage(err: unknown): string {
+  if (err instanceof ApiClientError) {
+    switch (err.code) {
+      case "NOT_FOUND":
+        // Invalid, expired, or revoked — deliberately one message.
+        return "الدعوة غير صالحة أو منتهية.";
+      case "VALIDATION":
+        return "رابط الدعوة غير مكتمل أو غير صحيح. تأكد من نسخ الرابط كاملًا من رسالة الدعوة، ثم حاول مجددًا.";
+      case "RATE_LIMITED":
+        return "محاولات كثيرة في وقت قصير — انتظر قليلًا ثم حاول مجددًا.";
+      default:
+        return "تعذّر استخدام الدعوة. حاول مجددًا.";
+    }
+  }
+  return "تعذّر استخدام الدعوة. حاول مجددًا.";
+}
 
 export default function InviteRedeem({ token }: { token: string }) {
   const [quantity, setQuantity] = useState(1);
@@ -27,13 +54,7 @@ export default function InviteRedeem({ token }: { token: string }) {
       });
       setDone(true);
     } catch (err) {
-      setError(
-        err instanceof ApiClientError
-          ? err.code === "NOT_FOUND"
-            ? "الدعوة غير صالحة أو منتهية."
-            : err.message
-          : "تعذّر استخدام الدعوة. حاول مجددًا.",
-      );
+      setError(redeemErrorMessage(err));
     } finally {
       setBusy(false);
     }
