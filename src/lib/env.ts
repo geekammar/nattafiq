@@ -11,6 +11,9 @@ const envSchema = z.object({
   MIGRATION_DATABASE_URL: z.string().min(1).optional(),
   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: z.string().optional(),
   CLERK_SECRET_KEY: z.string().optional(),
+  // Admin allowlist: comma-separated Clerk user ids, provisioned
+  // out-of-band. Empty means nobody is admin (fail closed).
+  ADMIN_ALLOWLIST: z.string().optional(),
   PAYMENT_INSTRUCTIONS_KEY_V1: z.string().optional(),
   DEPLOY_SHA: z.string().default("dev-local"),
   FEATURE_PRIVATE_EXTERNAL_PAYMENT: z.enum(["true", "false"]).default("false"),
@@ -40,7 +43,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     }
     if (!env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !env.CLERK_SECRET_KEY) {
       console.error(
-        "[env] Clerk keys are not set in production — authenticated routes will fail closed (Clerk is a candidate, not verified)",
+        "[env] Clerk keys are not set in production — authenticated routes will fail closed",
       );
     }
     if (env.ALLOW_DEV_AUTH_FIXTURES === "true") {
@@ -51,7 +54,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
       console.warn("[env] DATABASE_URL is not set — health endpoint will report db=not_configured");
     }
     if (!env.CLERK_SECRET_KEY) {
-      console.warn("[env] Clerk keys are not set — auth adapter will fail closed (Clerk is a candidate, not verified)");
+      console.warn("[env] Clerk keys are not set — auth adapter will fail closed");
     }
   }
   return env;
