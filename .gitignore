@@ -1,0 +1,25 @@
+# Nattafiq — dependencies & build artifacts
+node_modules/
+.next/
+out/
+dist/
+
+# Environment — never commit real secrets
+.env
+.env.*
+!.env.example
+
+# Test artifacts
+test-results/
+playwright-report/
+coverage/
+tests/e2e/screenshots/*.png
+!tests/e2e/screenshots/.gitkeep
+
+# Misc
+.DS_Store
+*.log
+.vercel
+
+# TypeScript incremental build info
+*.tsbuildinfo
