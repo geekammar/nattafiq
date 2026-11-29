@@ -24,7 +24,9 @@
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Vercel, **Preview only** (Config variable — Vercel requires this type for the `NEXT_PUBLIC_` prefix) | Clerk publishable key (development instance). |
 | `CLERK_SECRET_KEY` | Vercel, **Preview only** (Secret variable) | Clerk secret key (development instance). |
 | `ADMIN_ALLOWLIST` | Vercel, **Preview only** (Config variable) | Comma-separated Clerk user ids allowed as admins. Empty = nobody is admin (fail closed). Staging test user: `user_3MmR8IdnWWcXjqOVVVFdwcGsA8C`. |
-| `NEXT_PUBLIC_CLERK_SIGN_IN_URL` / `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | Vercel, **Preview only** (follow-up, not yet set) | Make the middleware redirect unauthenticated users to the app's own `/sign-in` / `/sign-up` pages instead of Clerk's hosted sign-in. |
+| `PAYMENT_INSTRUCTIONS_KEY_V1` | Vercel, **Preview only** (Secret variable) | AES-256-GCM key (base64, 32 bytes) for private payment instructions. If absent, private external organizer payment mode is DISABLED — never plaintext. |
+| `CONTACT_ENCRYPTION_KEY_V1` | Vercel, **Preview only** (Secret variable) | AES-256-GCM key (base64, 32 bytes) for private contact data (`users.contact_private`, `supplier_references.private_contact`). Separate key from payment instructions. If absent, private contacts cannot be stored at all — never plaintext. |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_URL` / `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | Vercel, **Preview only** (follow-up, not yet set) | Make the middleware redirect unauthenticated users to the app's own `/sign-in` / `/sign-up` pages instead of Clerk's hosted sign-in. **B01: set to `/sign-in` and `/sign-up` respectively, then redeploy (a push to the branch triggers a Preview build automatically).** |
 | `ALLOW_DEV_AUTH_FIXTURES` | Local/CI only, never Preview/Production | Enables the synthetic `DevFixtureAdapter` (`x-dev-fixture` header). Production refuses it; `src/lib/env.ts` throws if it is `true` in production. |
 | `APP_URL` | Vercel Preview / local | Canonical base URL used for metadata links. |
 | `MIGRATION_DATABASE_URL` | CI only | Used by `scripts/migrate.ts` (advisory lock; refuses production without `MIGRATION_APPROVED=true`). |

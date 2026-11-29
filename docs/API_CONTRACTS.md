@@ -1,13 +1,15 @@
-# API_CONTRACTS.md — endpoint ownership manifest (B00)
+# API_CONTRACTS.md — endpoint ownership manifest (B01)
 
 Source: Technical Design §5
 (`docs/source/Nattafiq_Technical_Design_API_Contracts_v1.0_AR.md`), with
 Database Design §2 and Security §5/§8. The executable form of this manifest
 is `src/shared/endpoint-manifest.ts` — keep the two in sync.
 
-**B00 status: manifest only.** Only `GET /api/v1/healthz` is implemented.
-Every B01/B02 endpoint below is **NOT IMPLEMENTED** in B00. Do not treat
-this document as a working API.
+**B01 status: the B01 endpoints below are implemented in batch B01;
+B02 endpoints remain NOT IMPLEMENTED.** Only `GET /api/v1/healthz` was
+implemented in B00. The five admin endpoints were relabelled B02 → B01
+by the B01 reviewer mission — see `docs/CONTRADICTIONS.md` C13. The
+share-intent endpoint is a B01 additive analytics endpoint — see C14.
 
 Base: `/api/v1`. JSON UTF-8. Zod strict (unknown keys rejected). UUIDs.
 ISO 8601 UTC. Money: minor units (EGP piasters) as **decimal strings** in
@@ -31,27 +33,33 @@ JSON, `bigint` on the server. No floats.
 | Method / path (after /api/v1) | Actor | Purpose | Idempotency | Owner module | Batch | B00 status |
 |---|---|---|---|---|---|---|
 | GET /healthz | V | Service health: status, build SHA, DB readiness. No secrets. | n/a | infra/db + app/api | B00 | ✅ IMPLEMENTED |
-| POST /groups | U | Create group in DRAFT; policy allowlist enforced | required | modules/groups | B01 | NOT IMPLEMENTED |
-| GET /groups/public/:slug | V | Public group DTO (public active only) | n/a | modules/groups | B01 | NOT IMPLEMENTED |
-| GET /groups/:id | O | Authorized detail; pending sees own status only | n/a | modules/groups | B01 | NOT IMPLEMENTED |
-| GET /me/groups | U | Owned/joined summaries (cursor) | n/a | modules/groups | B01 | NOT IMPLEMENTED |
-| GET /groups/:id/participants | O | Owner roster, minimal fields | n/a | modules/participation | B01 | NOT IMPLEMENTED |
-| GET /me/participations/:id | M | Own participation snapshot only | n/a | modules/participation | B01 | NOT IMPLEMENTED |
-| PATCH /groups/:id/draft | O | Edit draft (expectedRevision); DRAFT only | required | modules/groups | B01 | NOT IMPLEMENTED |
-| POST /groups/:id/publish | O | Publish draft; valid offer/policy/future deadline | required | modules/groups | B01 | NOT IMPLEMENTED |
-| POST /groups/:id/offers | O | New immutable offer version; invalidates old round/acceptances; before execution | required | modules/offers | B01 | NOT IMPLEMENTED |
-| POST /groups/:id/cancel | O | Cancel before ORDERED (reason); closes round, cancels reservations | required | modules/groups | B01 | NOT IMPLEMENTED |
-| POST /groups/:id/invitations | O | Create private invitation; token returned once, stored as hash | required | modules/groups | B01 | NOT IMPLEMENTED |
-| POST /invitations/redeem | U | Redeem token; creates PENDING_APPROVAL, no access before approval | required | modules/groups | B01 | NOT IMPLEMENTED |
-| POST /invitations/:id/revoke | O | Revoke invitation (new requests only) | required | modules/groups | B01 | NOT IMPLEMENTED |
-| POST /groups/:id/join | U | Join public group; unknown offer → INTERESTED; private via redeem/approval only | required | modules/participation | B01 | NOT IMPLEMENTED |
-| POST /participations/:id/approve | O | Approve pending private join; capacity check | required | modules/participation | B01 | NOT IMPLEMENTED |
-| POST /participations/:id/reject | O | Reject pending private join (reasonCode) | required | modules/participation | B01 | NOT IMPLEMENTED |
-| PATCH /participations/:id/quantity | M | Change own quantity; before final confirmation; no silent re-confirm | required | modules/participation | B01 | NOT IMPLEMENTED |
-| POST /participations/:id/accept-offer | M | Accept current FINAL offer; capacity re-checked | required | modules/participation | B01 | NOT IMPLEMENTED |
-| POST /participations/:id/withdraw | M | Withdraw own participation before execution | required | modules/participation | B01 | NOT IMPLEMENTED |
-| POST /participations/:id/promote | O | Promote waitlisted FIFO; whole quantity; reserve under lock; participant confirms itself | required | modules/participation | B01 | NOT IMPLEMENTED |
-| POST /groups/:id/reports | V | Abuse report; anonymous rate-limited; suspended groups stay reportable via neutral entry | required | modules/trust | B01 | NOT IMPLEMENTED |
+| POST /groups | U | Create group in DRAFT; policy allowlist enforced | required | modules/groups | B01 | ✅ IMPLEMENTED |
+| GET /groups/public/:slug | V | Public group DTO (public active only) | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
+| GET /groups/:id | O | Authorized detail; pending sees own status only | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
+| GET /me/groups | U | Owned/joined summaries (cursor) | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
+| GET /groups/:id/participants | O | Owner roster, minimal fields | n/a | modules/participation | B01 | ✅ IMPLEMENTED |
+| GET /me/participations/:id | M | Own participation snapshot only | n/a | modules/participation | B01 | ✅ IMPLEMENTED |
+| PATCH /groups/:id/draft | O | Edit draft (expectedRevision); DRAFT only | required | modules/groups | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/publish | O | Publish draft; valid offer/policy/future deadline | required | modules/groups | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/offers | O | New immutable offer version; invalidates old round/acceptances; before execution | required | modules/offers | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/cancel | O | Cancel before ORDERED (reason); closes round, cancels reservations | required | modules/groups | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/invitations | O | Create private invitation; token returned once, stored as hash | required | modules/groups | B01 | ✅ IMPLEMENTED |
+| POST /invitations/redeem | U | Redeem token; creates PENDING_APPROVAL, no access before approval | required | modules/groups | B01 | ✅ IMPLEMENTED |
+| POST /invitations/:id/revoke | O | Revoke invitation (new requests only) | required | modules/groups | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/join | U | Join public group; unknown offer → INTERESTED; private via redeem/approval only | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| POST /participations/:id/approve | O | Approve pending private join; capacity check | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| POST /participations/:id/reject | O | Reject pending private join (reasonCode) | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| PATCH /participations/:id/quantity | M | Change own quantity; before final confirmation; no silent re-confirm | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| POST /participations/:id/accept-offer | M | Accept current FINAL offer; capacity re-checked | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| POST /participations/:id/withdraw | M | Withdraw own participation before execution | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| POST /participations/:id/promote | O | Promote waitlisted FIFO; whole quantity; reserve under lock; participant confirms itself | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/reports | V | Abuse report; anonymous rate-limited; suspended groups stay reportable via neutral entry | required | modules/trust | B01 | ✅ IMPLEMENTED |
+| GET /admin/reports | A | Admin report queue (cursor, state); minimal fields, no PII export | n/a | modules/trust | B01 | ✅ IMPLEMENTED |
+| POST /admin/reports/:id/review | A | Review report (resolution, reason); audited; MFA + recent re-verification | required | modules/trust | B01 | ✅ IMPLEMENTED |
+| POST /admin/groups/:id/suspend | A | Suspend group (reason); group lock; recent MFA | required | modules/trust | B01 | ✅ IMPLEMENTED |
+| POST /admin/groups/:id/resume | A | Resume group (reason); does not extend deadlines | required | modules/trust | B01 | ✅ IMPLEMENTED |
+| POST /admin/users/:id/suspend | A | Suspend user (reason); revoke sessions; local deny | required | modules/identity | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/share-intent | V | Record a share-intent event (channel); analytics only, not proof of delivery (additive, C14) | n/a | modules/analytics | B01 | ✅ IMPLEMENTED |
 | POST /groups/:id/confirmation-rounds | O | Open confirmation round; FINAL offer, min, supplier acceptance source; freezes terms | required | modules/commitment | B02 | NOT IMPLEMENTED |
 | POST /participations/:id/confirm | M | Confirm in current round; exact snapshot; server returns computed total | required | modules/commitment | B02 | NOT IMPLEMENTED |
 | POST /groups/:id/reopen | O | Reopen collection; invalidates round; valid announced deadline | required | modules/commitment | B02 | NOT IMPLEMENTED |
@@ -67,11 +75,6 @@ JSON, `bigint` on the server. No floats.
 | POST /payment-reports/:id/acknowledge | O | Organizer acknowledges a report; not supplier/bank verification | required | modules/payment | B02 | NOT IMPLEMENTED |
 | POST /payment-reports/:id/dispute | M | Dispute a payment report (reasonCode); audited | required | modules/payment | B02 | NOT IMPLEMENTED |
 | POST /payment-reports/:id/resolve | O | Resolve disputed report (ACKNOWLEDGED/VOIDED) with reason; no funds movement | required | modules/payment | B02 | NOT IMPLEMENTED |
-| GET /admin/reports | A | Admin report queue (cursor, state); minimal fields, no PII export | n/a | modules/trust | B02 | NOT IMPLEMENTED |
-| POST /admin/reports/:id/review | A | Review report (resolution, reason); audited; MFA + recent re-verification | required | modules/trust | B02 | NOT IMPLEMENTED |
-| POST /admin/groups/:id/suspend | A | Suspend group (reason); group lock; recent MFA | required | modules/trust | B02 | NOT IMPLEMENTED |
-| POST /admin/groups/:id/resume | A | Resume group (reason); does not extend deadlines | required | modules/trust | B02 | NOT IMPLEMENTED |
-| POST /admin/users/:id/suspend | A | Suspend user (reason); revoke sessions; local deny | required | modules/identity | B02 | NOT IMPLEMENTED |
 
 ## Offer payload (Technical Design §5)
 
