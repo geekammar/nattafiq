@@ -57,6 +57,39 @@ domain and security decisions in the source documents remain in force.
 | Render preDeploy (paid, verify availability) | Not used; protected CI migration job instead (already the documented default) |
 | Render Blueprint | Not used; Vercel project configuration + this ADR |
 
+## Verification completed — 2026-11-29
+
+The items listed as BLOCKED above were verified against the real
+project on 2026-11-29 (founder-created Vercel project `nattafiq`,
+team `ammar-and-asia`, Git-linked to `geekammar/nattafiq`):
+
+- **Node.js runtime:** 24.x (Settings → Build and Deployment), matching CI.
+- **No automatic production release:** Ignored Build Step is set to
+  Custom with `if [ "$VERCEL_ENV" = "production" ]; then exit 0; else exit 1; fi`
+  — production builds are skipped (exit 0), previews build (exit 1).
+  Production branch is `main`; a merge to `main` therefore cannot
+  auto-release production. No production deployment has been created.
+- **Framework Preset:** Next.js (was "Other", which caused a platform 404
+  on every route until corrected; see the B00 completion report).
+- **Deployment Protection:** OFF (Vercel Authentication disabled) per
+  founder instruction; Password Protection was already off. Staging is
+  public but **not indexed**: `robots: { index: false }` in the root
+  layout metadata (no `robots.txt` is served; the noindex meta tag is the
+  mechanism).
+- **Canonical staging URL:**
+  `https://nattafiq-git-batch00-foundation-ammar-and-asia.vercel.app`
+  (branch preview). Live health verified:
+  `GET /api/v1/healthz` → HTTP 200
+  `{"status":"ok","buildSha":"3f00e95...","db":"connected"}`.
+- **Environment variables** (Preview scope only): `DATABASE_URL`
+  (Neon staging, runtime role, `sslmode=verify-full`),
+  `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`,
+  `ADMIN_ALLOWLIST`. See `docs/ENVIRONMENT.md`.
+- **Still true:** the Vercel MCP connector's team scope
+  (`ammar-and-asia`) returns 403; project settings are managed through
+  the Vercel dashboard in the browser (signed in as zaidadamy-9296).
+  This does not affect runtime behaviour.
+
 ## Verification still required — BLOCKED
 
 Actual Vercel plan support has **not** been verified in B00. The

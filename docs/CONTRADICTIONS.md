@@ -146,3 +146,21 @@ that wins. Nothing here is silently resolved. The source documents in
   (`docs/brand-kit/code/design-tokens.json`), implemented in
   `src/app/globals.css` via Tailwind v4 `@theme`.
 - **Wins:** Brand Kit v1.0 (later, more specific).
+
+## C12 — Clerk docs/research said `<SignedIn>`/`<SignedOut>`; installed `@clerk/nextjs` 7 (Core 3) removed them
+
+- **Conflict:** The Clerk verification (docs + installed types at the
+  time) described the standard v6/v7 API including `<SignedIn>` and
+  `<SignedOut>` control components. The installed `@clerk/nextjs`
+  7.10.10 is Clerk Core 3 (released 2026-03-03), which **removed**
+  `<SignedIn>`, `<SignedOut>` and `<Protect>`; rendering them throws
+  `Clerk: <SignedOut> is not available in @clerk/nextjs Core 3` at
+  prerender time. The first Vercel preview build of the Clerk code
+  (commit `7d4699f`) failed on `/_not-found` for exactly this reason.
+- **Resolution:** Use `<Show when="signed-in" | "signed-out">` (and
+  `<Show when={...}>` for role/permission checks) everywhere; the header
+  was fixed in commit `977081b` and verified with a keyed local build
+  (all 9 routes prerender). Recorded in `docs/ADR-002-auth-clerk.md`.
+- **Wins:** Installed package source
+  (`node_modules/@clerk/nextjs/dist/esm/removedControlComponents.js`)
+  and the Vercel build log of deployment `GQirvJKAR2gxzUyb68nGWzCi1wJz`.
