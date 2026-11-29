@@ -1,0 +1,65 @@
+# Apply migrations to the Neon STAGING database only.
+#
+# Controlled process:
+# - Manual dispatch only (workflow_dispatch) with a typed confirmation.
+# - Uses the STAGING_MIGRATION_DATABASE_URL repository secret, which holds
+#   the least-privilege nattafiq_migrator role on the separate
+#   "Nattafiq Staging" Neon project. Production credentials are never
+#   present in this workflow.
+# - scripts/migrate.ts takes a session advisory lock and refuses to run
+#   against production without MIGRATION_APPROVED=true (never set here).
+# - After applying, the job prints the Drizzle migration journal and the
+#   public table list as verification evidence (no secrets, no data).
+name: staging-migrate
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "staging" to confirm this migrates the Neon STAGING database only'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  migrate-staging:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm target
+        if: ${{ inputs.confirm != 'staging' }}
+        run: |
+          echo "Refusing: confirm input must be exactly 'staging'." >&2
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.3
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply migrations to staging
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
+        run: pnpm db:migrate
+
+      - name: Verify migration journal and schema
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
+        run: |
+          psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at;"
+          psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;"

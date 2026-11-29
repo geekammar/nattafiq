@@ -1,0 +1,172 @@
+name: CI
+
+# B00 CI: frozen install, lint, typecheck, unit tests, real-Postgres
+# migration + integration tests, build, Playwright smoke, secret scan,
+# dependency audit (critical only). No production secrets are available
+# to any job in this workflow — the only DATABASE_URL is the disposable
+# Postgres service below.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, batch00/foundation]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24.22.1"
+  PNPM_VERSION: "10.18.3"
+
+jobs:
+  checks:
+    name: lint / typecheck / unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test:unit
+
+  db:
+    name: migration + integration (real Postgres 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nattafiq_test
+          POSTGRES_PASSWORD: nattafiq_test
+          POSTGRES_DB: nattafiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      MIGRATION_DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Apply migrations to an empty database
+        run: pnpm db:migrate
+      - name: Re-running migrations must be safe (idempotent)
+        run: pnpm db:migrate
+      - run: pnpm test:db
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    needs: [checks, db]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+  e2e:
+    name: Playwright smoke (desktop + mobile)
+    runs-on: ubuntu-latest
+    needs: [build]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nattafiq_test
+          POSTGRES_PASSWORD: nattafiq_test
+          POSTGRES_DB: nattafiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      MIGRATION_DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Migrate the disposable test database (healthz fails closed without it)
+        run: pnpm db:migrate
+      - run: pnpm test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-screenshots
+          path: |
+            docs/reports/B00-screenshots/
+            test-results/
+          if-no-files-found: warn
+
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fallback grep scan for common secret patterns
+        if: always()
+        run: |
+          set -e
+          ! grep -RInE --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.git \
+            -e 'AKIA[0-9A-Z]{16}' -e 'ghp_[A-Za-z0-9]{20,}' -e 'sk-[A-Za-z0-9]{20,}' \
+            -e 'xox[baprs]-[A-Za-z0-9-]{10,}' -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' \
+            . || (echo "secret pattern found" && exit 1)
+
+  audit:
+    name: dependency audit (critical)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Blocking only on critical findings to avoid flaky advisories
+      # blocking routine PRs; high/moderate findings are triaged manually.
+      - run: pnpm audit --audit-level=critical

@@ -1,0 +1,166 @@
+# CONTRADICTIONS.md — conflicts found in the source documents, and how B00 resolves them
+
+Every entry records the conflict, the resolution adopted, and the source
+that wins. Nothing here is silently resolved. The source documents in
+`docs/source/` are preserved verbatim.
+
+## C1 — Hosting: Render vs. Vercel
+
+- **Conflict:** Technical Design §9 and the Implementation Plan describe
+  Render web services, Render Blueprint, and Render deploys. The founder's
+  mission prompt (§0) explicitly overrides this: Vercel replaces Render.
+- **Resolution:** Vercel everywhere. Documented in `docs/ADR-001-vercel-deployment.md`.
+- **Wins:** Founder mission prompt (explicit override).
+
+## C2 — Brand board: marketplace + SAR vs. product strategy: no marketplace, EGP
+
+- **Conflict:** The brand board (`docs/brand-kit/assets/brand-board-nattafiq.png`)
+  and some brand-kit UI copy hint at a marketplace-style storefront and use
+  "ر.س" (SAR) in a savings-badge example (`docs/brand-kit/docs/UI_COMPONENTS_AR.md`
+  §4: "وفر 120 ر.س"). Product Strategy §1/§7 and Technical Design §1 state
+  the product is **not** a marketplace and the currency is **EGP**.
+- **Resolution:** Product strategy controls scope. No marketplace UI, no
+  SAR anywhere in the product. Currency is EGP only. The brand board is
+  visual inspiration only (palette, tone, components).
+- **Wins:** Group Buying Product Strategy; Technical Design §1.
+
+## C3 — Logo SVG: white small text on coral fails contrast
+
+- **Conflict:** The supplied `logo.svg` (preserved verbatim in
+  `public/brand/logo.svg` and `docs/brand-kit/assets/logo.svg`) renders the
+  tagline "مع بعض، أرخص" in white 28px bold text on a coral `#FF6B6B`
+  pill. White on `#FF6B6B` is ≈ 2.8:1 contrast — below WCAG AA for large
+  text (3:1) and well below normal text (4.5:1). Technical Design §8 and
+  the brand kit's own agent rules require verified contrast.
+- **Resolution:** The SVG is preserved as supplied and is **not** edited.
+  In the UI, the header uses `logo-icon.svg` + ink-navy (`#17324D`) text
+  for the wordmark, never white small text on coral. The full `logo.svg`
+  (with the tagline pill) is not used at small sizes or as the primary
+  header mark. A brand-side fix (dark text on coral, or a darker coral
+  for text) is flagged for the founder/brand owner — it is not ours to
+  silently redraw.
+- **Wins:** Technical Design §8 (contrast verification); brand-kit agent rules §6.
+
+## C4 — Private payment instructions: "a note" vs. a required versioned encrypted table
+
+- **Conflict:** Database Design §2 ends with a note suggesting
+  `private_payment_instructions (group_id, protected_value, updated_at)` as
+  an optional idea. Technical Design §6 and Security §5/§10 **require** a
+  versioned encrypted table: `group_id`, `offer_version_id` composite FK,
+  `key_version`, `nonce`, `ciphertext`, `tag`, `fingerprint`, method, and
+  no plaintext — with a new offer version on any change, and the mode
+  disabled entirely if no verified encryption exists.
+- **Resolution:** Adopt the Technical Design / Security version. Implemented
+  in `src/infra/db/schema.ts` (`privatePaymentInstructions`) and
+  `src/infra/crypto/payment-instructions.ts` (AES-256-GCM, AAD bound to
+  group + offer version + field). `isExternalPaymentEnabled()` is false
+  when the key is absent.
+- **Wins:** Technical Design §6; Security §5/§10 (latest corrections supersede).
+
+## C5 — Email OTP suggestion vs. no-homemade-OTP + Clerk candidate
+
+- **Conflict:** Product Strategy §13 and Security §2 mention email OTP /
+  magic-link as a possible identity mechanism, and Domain Architecture §9
+  floats "email magic link/OTP" as a proposal. Security §2 and Technical
+  Design §2 are explicit: **no homemade password/OTP system**; use a ready
+  identity provider (Clerk is the candidate), verify Google + email code,
+  MFA, revocation, and Arabic UX before adopting it.
+- **Resolution:** No homemade OTP/password system. Clerk is a **candidate,
+  not verified** — no Clerk SDK is installed in B00, and the auth adapter
+  (`src/infra/auth/`) fails closed when provider keys are absent. A
+  dev-only fixture adapter exists only when `NODE_ENV !== "production"` and
+  `ALLOW_DEV_AUTH_FIXTURES === "true"`.
+- **Wins:** Security §2; Technical Design §2.
+
+## C6 — "No paid resources before approval" vs. mission authorizing isolated provisioning
+
+- **Conflict:** The Implementation Plan (§4, §8) says no paid resources or
+  deployment before approval. The founder's mission prompt (§1) authorizes
+  creation of isolated GitHub/Vercel/Neon resources in accounts they
+  explicitly connect.
+- **Resolution:** Both stand, at different levels. Authorization exists,
+  but **access is the blocker in B00**: no GitHub/Vercel/Neon account or
+  connector is available to this agent (Vercel team scope returns 403; no
+  Neon/Clerk connector exists). No resource was created, no plan was
+  purchased, and no charge was incurred. Provisioning remains a founder
+  action (connect accounts / approve) — see `docs/reports/B00-foundation.md`.
+- **Wins:** Mission prompt (authorization) + Implementation Plan (no spend
+  without approval) — no contradiction in practice while access is absent.
+
+## C7 — `sessions` table per-provider vs. Clerk adapter
+
+- **Conflict:** Database Design §2 lists a `sessions` table "per the chosen
+  identity provider" with details deferred. Technical Design §2 says
+  sessions live with the identity provider (HttpOnly Secure cookies,
+  rotation, revocation at the provider), and the app keeps only local
+  admin-session metadata.
+- **Resolution:** No `sessions` table in B00. The schema has
+  `admin_allowlist` + `admin_sessions` (local metadata: `mfa_verified_at`,
+  `reverified_at`, `expires_at`) per Technical Design §6. Provider
+  sessions are the provider's responsibility; revocation is checked via
+  the adapter.
+- **Wins:** Technical Design §2/§6.
+
+## C8 — Money / rate-limit / TTL defaults are proposals, not approved decisions
+
+- **Conflict/uncertainty:** Database Design §6 proposes a 10,000,000,000
+  piasters per-operation money cap, 1000 units/member and 10000 units/group
+  caps, and a 7-day idempotency TTL; Security §8 proposes rate limits
+  (5 groups/24h/account, 15 joins/10min/account, 5 reports/hour/account,
+  etc.) and retention periods (logs 30d, idempotency 7d, product events 90d,
+  audit 180d after close). Every one of these is labelled in its own
+  document as a **proposal / default, not an approved market or legal
+  decision**.
+- **Resolution:** Implemented exactly as the proposed defaults, and
+  labelled as such in code comments and in `docs/API_CONTRACTS.md`.
+  Constants live in one place (`src/shared/policy.ts`,
+  `src/infra/rate-limit.ts`, `src/shared/money.ts`) so the founder can
+  change them with a single, reviewed decision. No figure is presented as
+  verified or legally approved.
+- **Wins:** The documents themselves (they say "proposed defaults").
+
+## C9 — Strategy says brand name "not decided"; later docs adopt "نتفق"
+
+- **Conflict:** Product Strategy §1 says "الاسم التجاري غير محسوم" (brand
+  name not decided). Domain Architecture §1 and all later docs adopt
+  "نتفق" as the approved name, and the brand kit is built on it.
+- **Resolution:** Use نتفق / Nattafiq throughout. The strategy note is
+  superseded by the later adoption.
+- **Wins:** Domain Architecture §1; Brand Kit v1.0.
+
+## C10 — Strategy suggests Render in §11; Technical Design mermaid still says Render
+
+- **Conflict:** Product Strategy §11 ("Next.js + TypeScript + PostgreSQL/Neon
+  + Drizzle + Render") and the Technical Design §1 mermaid diagram
+  ("Next.js on Render") still name Render.
+- **Resolution:** Covered by C1 / ADR-001. Vercel replaces Render in all
+  implementation, CI, and runbook text. Source docs are not edited.
+- **Wins:** Founder mission prompt §0.
+
+## C11 — UX design says brand colours "not decided"; brand kit decides them
+
+- **Conflict:** UX Design §1 says "الهوية التجارية والألوان النهائية غير
+  محسومة" while the Brand Kit v1.0 (same date) fixes the palette
+  (primary `#0B5ED7`, accent coral `#FF6B6B`, etc.).
+- **Resolution:** Use the Brand Kit v1.0 tokens as supplied
+  (`docs/brand-kit/code/design-tokens.json`), implemented in
+  `src/app/globals.css` via Tailwind v4 `@theme`.
+- **Wins:** Brand Kit v1.0 (later, more specific).
+
+## C12 — Clerk docs/research said `<SignedIn>`/`<SignedOut>`; installed `@clerk/nextjs` 7 (Core 3) removed them
+
+- **Conflict:** The Clerk verification (docs + installed types at the
+  time) described the standard v6/v7 API including `<SignedIn>` and
+  `<SignedOut>` control components. The installed `@clerk/nextjs`
+  7.10.10 is Clerk Core 3 (released 2026-03-03), which **removed**
+  `<SignedIn>`, `<SignedOut>` and `<Protect>`; rendering them throws
+  `Clerk: <SignedOut> is not available in @clerk/nextjs Core 3` at
+  prerender time. The first Vercel preview build of the Clerk code
+  (commit `7d4699f`) failed on `/_not-found` for exactly this reason.
+- **Resolution:** Use `<Show when="signed-in" | "signed-out">` (and
+  `<Show when={...}>` for role/permission checks) everywhere; the header
+  was fixed in commit `977081b` and verified with a keyed local build
+  (all 9 routes prerender). Recorded in `docs/ADR-002-auth-clerk.md`.
+- **Wins:** Installed package source
+  (`node_modules/@clerk/nextjs/dist/esm/removedControlComponents.js`)
+  and the Vercel build log of deployment `GQirvJKAR2gxzUyb68nGWzCi1wJz`.

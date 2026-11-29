@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+import {
+  confirmParticipationSchema,
+  createGroupSchema,
+  healthResponseSchema,
+  joinGroupSchema,
+  offerPayloadSchema,
+  paymentInstructionsSchema,
+  reportAbuseSchema,
+} from "@/shared/contracts";
+
+describe("Zod contracts (strict: unknown keys rejected)", () => {
+  const validOffer = {
+    title: "أرز بسمتي 5 كجم",
+    unitLabel: "كيس",
+    pricingKind: "FINAL",
+    currency: "EGP",
+    unitPriceMinor: "25000",
+  } as const;
+
+  it("accepts a valid FINAL offer and rejects FINAL without a price", () => {
+    expect(offerPayloadSchema.safeParse(validOffer).success).toBe(true);
+    const noPrice = { ...validOffer, unitPriceMinor: undefined };
+    expect(offerPayloadSchema.safeParse(noPrice).success).toBe(false);
+  });
+
+  it("rejects unknown keys and HTML in text fields", () => {
+    expect(offerPayloadSchema.safeParse({ ...validOffer, extra: 1 }).success).toBe(false);
+    expect(
+      offerPayloadSchema.safeParse({ ...validOffer, title: "<b>عرض</b>" }).success,
+    ).toBe(false);
+  });
+
+  it("rejects non-integer money strings and negative quantities", () => {
+    expect(
+      offerPayloadSchema.safeParse({ ...validOffer, unitPriceMinor: "25.5" }).success,
+    ).toBe(false);
+    expect(joinGroupSchema.safeParse({ quantity: 0, offerVersionId: "00000000-0000-4000-8000-000000000001", acceptedTerms: true }).success).toBe(false);
+    expect(joinGroupSchema.safeParse({ quantity: 1001, offerVersionId: "00000000-0000-4000-8000-000000000001", acceptedTerms: true }).success).toBe(false);
+  });
+
+  it("createGroup enforces maxUnits >= minUnits", () => {
+    const base = {
+      intent: "KNOWN_OFFER",
+      visibility: "PUBLIC_LINK",
+      paymentPolicy: "COD",
+      fulfillmentPolicy: "SUPPLIER",
+      productKind: "PHYSICAL",
+      minUnits: 10,
+      collectionDeadline: "2027-01-01T00:00:00.000Z",
+      offer: validOffer,
+    };
+    expect(createGroupSchema.safeParse({ ...base, maxUnits: 5 }).success).toBe(false);
+    expect(createGroupSchema.safeParse({ ...base, maxUnits: 20 }).success).toBe(true);
+  });
+
+  it("confirm requires acceptedTerms=true and a real round/offer", () => {
+    expect(
+      confirmParticipationSchema.safeParse({
+        roundId: "not-a-uuid",
+        offerVersionId: "00000000-0000-4000-8000-000000000001",
+        quantity: 1,
+        acceptedTerms: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      confirmParticipationSchema.safeParse({
+        roundId: "00000000-0000-4000-8000-000000000001",
+        offerVersionId: "00000000-0000-4000-8000-000000000001",
+        quantity: 1,
+        acceptedTerms: false,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("report and payment-instructions schemas accept their enums only", () => {
+    expect(reportAbuseSchema.safeParse({ reasonCode: "SPAM" }).success).toBe(true);
+    expect(reportAbuseSchema.safeParse({ reasonCode: "NOPE" }).success).toBe(false);
+    expect(
+      paymentInstructionsSchema.safeParse({
+        expectedRevision: 0,
+        method: "BANK_TRANSFER",
+        recipient: "أحمد",
+        instructions: "حوّل إلى الحساب",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("health response shape validates", () => {
+    expect(
+      healthResponseSchema.safeParse({
+        status: "ok",
+        buildSha: "dev-local",
+        db: "not_configured",
+        time: new Date().toISOString(),
+      }).success,
+    ).toBe(true);
+  });
+});

@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { ApiError, ERROR_HTTP_STATUS, errorEnvelope, successEnvelope } from "@/shared/errors";
+import { ENDPOINT_MANIFEST } from "@/shared/endpoint-manifest";
+import { capacityDecision, effectiveMaxUnits } from "@/modules/participation";
+import { deriveGroupCompletion } from "@/modules/fulfillment";
+import { isConfirmationCurrent, isRoundOpen } from "@/modules/commitment";
+import { isOfferConfirmable, nextVersionNo } from "@/modules/offers";
+
+describe("error envelope", () => {
+  it("maps stable codes to HTTP statuses without leaking internals", () => {
+    expect(ERROR_HTTP_STATUS.STALE_OFFER).toBe(409);
+    expect(ERROR_HTTP_STATUS.POLICY_DISABLED).toBe(422);
+    expect(ERROR_HTTP_STATUS.RATE_LIMITED).toBe(429);
+    const env = errorEnvelope(new ApiError("STALE_OFFER", "Offer changed"), "req-1");
+    expect(env.error.code).toBe("STALE_OFFER");
+    expect(env.error.requestId).toBe("req-1");
+    expect("stack" in env.error).toBe(false);
+    expect(successEnvelope({ a: 1 })).toEqual({ data: { a: 1 } });
+  });
+});
+
+describe("endpoint manifest", () => {
+  it("has exactly one implemented endpoint in B00 (healthz); the rest are manifest-only", () => {
+    const implemented = ENDPOINT_MANIFEST.filter((e) => e.status === "IMPLEMENTED");
+    expect(implemented).toHaveLength(1);
+    expect(implemented[0].method).toBe("GET");
+    expect(implemented[0].path).toBe("/healthz");
+    expect(ENDPOINT_MANIFEST.filter((e) => e.status === "NOT_IMPLEMENTED").length).toBeGreaterThan(30);
+  });
+
+  it("has no duplicate method+path entries", () => {
+    const keys = ENDPOINT_MANIFEST.map((e) => `${e.method} ${e.path}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("requires idempotency on every sensitive business mutation", () => {
+    const mutations = ENDPOINT_MANIFEST.filter((e) => e.method !== "GET");
+    expect(mutations.every((e) => e.idempotency === "required")).toBe(true);
+  });
+});
+
+describe("module pure helpers", () => {
+  it("capacity: whole-quantity rule, no partial fill", () => {
+    expect(capacityDecision(9, 0, 1, 10, false)).toBe("RESERVED");
+    expect(capacityDecision(9, 0, 2, 10, false)).toBe("CAPACITY_FULL");
+    expect(capacityDecision(9, 0, 2, 10, true)).toBe("WAITLISTED");
+    expect(capacityDecision(9, 2, 3, 10, false)).toBe("RESERVED"); // own units excluded
+    expect(effectiveMaxUnits(null)).toBe(10_000);
+  });
+
+  it("fulfillment completion is derived, never guessed", () => {
+    expect(deriveGroupCompletion(["RECEIVED", "RECEIVED"])).toBe("COMPLETED");
+    expect(deriveGroupCompletion(["RECEIVED", "FAILED"])).toBe("CLOSED_WITH_ISSUES");
+    expect(deriveGroupCompletion(["RECEIVED", "PENDING"])).toBeNull();
+    expect(deriveGroupCompletion([])).toBeNull();
+  });
+
+  it("offer versioning and confirmation currency", () => {
+    expect(nextVersionNo(null)).toBe(1);
+    expect(nextVersionNo(3)).toBe(4);
+    expect(
+      isOfferConfirmable({ pricingKind: "FINAL", unitPriceMinor: 100n, supplierAcceptanceSource: "واتساب", visibility: "PUBLIC_LINK" }),
+    ).toBe(true);
+    expect(
+      isOfferConfirmable({ pricingKind: "FINAL", unitPriceMinor: 100n, supplierAcceptanceSource: null, visibility: "PUBLIC_LINK" }),
+    ).toBe(false);
+    expect(
+      isOfferConfirmable({ pricingKind: "ESTIMATE", unitPriceMinor: null, supplierAcceptanceSource: null, visibility: "PRIVATE" }),
+    ).toBe(false);
+    const now = new Date("2027-01-01T00:00:00Z");
+    expect(isRoundOpen("OPEN", new Date("2027-01-02T00:00:00Z"), now)).toBe(true);
+    expect(isRoundOpen("OPEN", new Date("2026-12-31T00:00:00Z"), now)).toBe(false);
+    expect(
+      isConfirmationCurrent(
+        { roundId: "r", offerVersionId: "o", quantity: 2, invalidatedAt: null },
+        { roundId: "r", offerVersionId: "o", quantity: 2 },
+      ),
+    ).toBe(true);
+    expect(
+      isConfirmationCurrent(
+        { roundId: "r", offerVersionId: "o", quantity: 2, invalidatedAt: new Date() },
+        { roundId: "r", offerVersionId: "o", quantity: 2 },
+      ),
+    ).toBe(false);
+  });
+});

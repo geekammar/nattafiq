@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="240" viewBox="0 0 820 240" role="img" aria-label="نتفق logo">
+  <rect width="820" height="240" fill="none"/>
+  <g transform="translate(0,0)">
+    <rect x="24" y="24" width="192" height="192" rx="42" fill="#0B5ED7"/>
+    <circle cx="86" cy="78" r="15" fill="#FFFFFF"/>
+    <circle cx="120" cy="66" r="18" fill="#FFFFFF"/>
+    <circle cx="154" cy="78" r="15" fill="#FFFFFF"/>
+    <path d="M58 120c8-16 24-24 42-24s34 8 42 24" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round"/>
+    <path d="M98 116c5-8 12-14 22-14s17 6 22 14" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round"/>
+    <path d="M62 132h116a12 12 0 0 1 12 12v34a12 12 0 0 1-12 12H62a12 12 0 0 1-12-12v-34a12 12 0 0 1 12-12Z" fill="#FF6B6B"/>
+    <path d="M94 132c0-16 12-28 26-28s26 12 26 28" fill="none" stroke="#FF6B6B" stroke-width="10" stroke-linecap="round"/>
+    <path d="M92 159l18 18 38-38" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g>
+    <text x="780" y="98" text-anchor="end" font-family="Tajawal, Cairo, Noto Sans Arabic, sans-serif" font-weight="700" font-size="110" fill="#17324D">نتفق</text>
+    <text x="780" y="142" text-anchor="end" font-family="Tajawal, Arial, sans-serif" font-weight="500" font-size="34" fill="#8AA0BC">Nattafiq</text>
+    <rect x="422" y="164" width="358" height="40" rx="20" fill="#FF6B6B"/>
+    <text x="760" y="191" text-anchor="end" font-family="Tajawal, Cairo, sans-serif" font-weight="700" font-size="28" fill="white">مع بعض، أرخص</text>
+  </g>
+</svg>

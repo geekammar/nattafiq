@@ -1,0 +1,241 @@
+{
+  "$schema": "https://example.com/nattafiq.design-tokens.schema.json",
+  "meta": {
+    "name": "Nattafiq Brand Tokens",
+    "version": "1.0.0",
+    "direction": "rtl",
+    "language": "ar"
+  },
+  "color": {
+    "primary": {
+      "value": "#0B5ED7"
+    },
+    "primaryHover": {
+      "value": "#094DB1"
+    },
+    "primarySoft": {
+      "value": "#E8F1FF"
+    },
+    "accent": {
+      "value": "#FF6B6B"
+    },
+    "accentHover": {
+      "value": "#F45757"
+    },
+    "accentSoft": {
+      "value": "#FFF0F0"
+    },
+    "warm": {
+      "value": "#FDEEE7"
+    },
+    "success": {
+      "value": "#16A34A"
+    },
+    "successSoft": {
+      "value": "#ECFDF3"
+    },
+    "warning": {
+      "value": "#F59E0B"
+    },
+    "warningSoft": {
+      "value": "#FFF7E8"
+    },
+    "danger": {
+      "value": "#DC2626"
+    },
+    "dangerSoft": {
+      "value": "#FEF2F2"
+    },
+    "text": {
+      "strong": {
+        "value": "#17324D"
+      },
+      "default": {
+        "value": "#334155"
+      },
+      "muted": {
+        "value": "#66758A"
+      },
+      "inverse": {
+        "value": "#FFFFFF"
+      }
+    },
+    "border": {
+      "subtle": {
+        "value": "#D9E2EC"
+      },
+      "default": {
+        "value": "#C9D5E3"
+      }
+    },
+    "surface": {
+      "base": {
+        "value": "#F7F9FC"
+      },
+      "card": {
+        "value": "#FFFFFF"
+      },
+      "raised": {
+        "value": "#FFFFFF"
+      },
+      "subtle": {
+        "value": "#F1F5F9"
+      }
+    }
+  },
+  "font": {
+    "family": {
+      "base": {
+        "value": "\"Tajawal\", \"Cairo\", \"Noto Sans Arabic\", system-ui, sans-serif"
+      }
+    },
+    "weight": {
+      "regular": {
+        "value": 400
+      },
+      "medium": {
+        "value": 500
+      },
+      "bold": {
+        "value": 700
+      }
+    },
+    "size": {
+      "caption": {
+        "value": "12px"
+      },
+      "sm": {
+        "value": "14px"
+      },
+      "base": {
+        "value": "16px"
+      },
+      "lg": {
+        "value": "18px"
+      },
+      "h4": {
+        "value": "20px"
+      },
+      "h3": {
+        "value": "24px"
+      },
+      "h2": {
+        "value": "28px"
+      },
+      "h1": {
+        "value": "32px"
+      },
+      "display": {
+        "value": "40px"
+      }
+    },
+    "lineHeight": {
+      "tight": {
+        "value": 1.2
+      },
+      "heading": {
+        "value": 1.3
+      },
+      "body": {
+        "value": 1.6
+      }
+    }
+  },
+  "radius": {
+    "sm": {
+      "value": "12px"
+    },
+    "md": {
+      "value": "16px"
+    },
+    "lg": {
+      "value": "20px"
+    },
+    "xl": {
+      "value": "24px"
+    },
+    "pill": {
+      "value": "999px"
+    }
+  },
+  "spacing": {
+    "1": {
+      "value": "4px"
+    },
+    "2": {
+      "value": "8px"
+    },
+    "3": {
+      "value": "12px"
+    },
+    "4": {
+      "value": "16px"
+    },
+    "5": {
+      "value": "20px"
+    },
+    "6": {
+      "value": "24px"
+    },
+    "8": {
+      "value": "32px"
+    },
+    "10": {
+      "value": "40px"
+    },
+    "12": {
+      "value": "48px"
+    },
+    "16": {
+      "value": "64px"
+    }
+  },
+  "shadow": {
+    "card": {
+      "value": "0 6px 18px rgba(11, 94, 215, 0.08)"
+    },
+    "hover": {
+      "value": "0 10px 28px rgba(23, 50, 77, 0.12)"
+    },
+    "modal": {
+      "value": "0 20px 60px rgba(23, 50, 77, 0.16)"
+    }
+  },
+  "component": {
+    "button": {
+      "height": {
+        "value": "48px"
+      },
+      "paddingX": {
+        "value": "20px"
+      },
+      "radius": {
+        "value": "16px"
+      }
+    },
+    "input": {
+      "height": {
+        "value": "48px"
+      },
+      "radius": {
+        "value": "14px"
+      }
+    },
+    "card": {
+      "radius": {
+        "value": "20px"
+      },
+      "padding": {
+        "value": "16px"
+      }
+    },
+    "progress": {
+      "height": {
+        "value": "8px"
+      },
+      "radius": {
+        "value": "999px"
+      }
+    }
+  }
+}

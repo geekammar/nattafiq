@@ -1,0 +1,88 @@
+/**
+ * Endpoint ownership manifest — derived ONLY from Technical Design §5
+ * (Nattafiq_Technical_Design_API_Contracts_v1.0_AR.md) plus the Database
+ * and Security designs. This is the single source of truth for
+ * docs/API_CONTRACTS.md.
+ *
+ * B00 status: MANIFEST ONLY. No B01/B02 endpoint is implemented in B00
+ * except GET /api/v1/healthz. Every other entry is NOT_IMPLEMENTED.
+ *
+ * Actors: O = group owner, M = participant (self), A = admin (MFA),
+ * V = visitor, U = verified account.
+ * Idempotency: "required" means an Idempotency-Key header is mandatory
+ * (POST/PATCH on sensitive business commands); "n/a" for reads.
+ */
+export type EndpointActor = "O" | "M" | "A" | "V" | "U";
+export type EndpointStatus = "IMPLEMENTED" | "NOT_IMPLEMENTED";
+export type EndpointBatch = "B00" | "B01" | "B02";
+
+export interface EndpointEntry {
+  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+  /** Path after /api/v1. */
+  path: string;
+  actor: EndpointActor;
+  purpose: string;
+  idempotency: "required" | "n/a";
+  ownerModule: string;
+  batch: EndpointBatch;
+  status: EndpointStatus;
+}
+
+export const ENDPOINT_MANIFEST: readonly EndpointEntry[] = [
+  // --- B00: implemented -------------------------------------------------
+  {
+    method: "GET",
+    path: "/healthz",
+    actor: "V",
+    purpose: "Service health: status, build SHA, DB readiness. No secrets.",
+    idempotency: "n/a",
+    ownerModule: "infra/db + app/api",
+    batch: "B00",
+    status: "IMPLEMENTED",
+  },
+  // --- B01: groups, offers, participation, invites ----------------------
+  { method: "POST", path: "/groups", actor: "U", purpose: "Create a group in DRAFT (intent, visibility, payment/fulfillment policy, offer). Policy allowlist enforced.", idempotency: "required", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "GET", path: "/groups/public/:slug", actor: "V", purpose: "Public group DTO (public active groups only). No member names, contacts, or payment instructions.", idempotency: "n/a", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "GET", path: "/groups/:id", actor: "O", purpose: "Authorized group detail (owner / approved member). Pending applicants see only their own status.", idempotency: "n/a", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "GET", path: "/me/groups", actor: "U", purpose: "Owned/joined group summaries (cursor pagination).", idempotency: "n/a", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "GET", path: "/groups/:id/participants", actor: "O", purpose: "Owner roster (minimal fields, cursor pagination).", idempotency: "n/a", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "GET", path: "/me/participations/:id", actor: "M", purpose: "Own participation snapshot only. No other participants' data.", idempotency: "n/a", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "PATCH", path: "/groups/:id/draft", actor: "O", purpose: "Edit draft fields (expectedRevision). DRAFT only.", idempotency: "required", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/publish", actor: "O", purpose: "Publish a draft (expectedRevision). Valid offer, policy, and future deadline required.", idempotency: "required", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/offers", actor: "O", purpose: "Publish a new immutable offer version (expectedRevision). Invalidates the old round/acceptances. Before execution only.", idempotency: "required", ownerModule: "modules/offers", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/cancel", actor: "O", purpose: "Cancel a group before ORDERED (expectedRevision, reason). Closes the round and cancels reservations.", idempotency: "required", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/invitations", actor: "O", purpose: "Create a private invitation (optional expiry). Token returned once, stored as a hash.", idempotency: "required", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/invitations/redeem", actor: "U", purpose: "Redeem a private invitation token (quantity). Creates PENDING_APPROVAL — no access before owner approval.", idempotency: "required", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/invitations/:id/revoke", actor: "O", purpose: "Revoke an invitation (blocks new requests; does not revoke approved membership).", idempotency: "required", ownerModule: "modules/groups", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/join", actor: "U", purpose: "Join a public group (quantity, offerVersionId, acceptedTerms, optional waitlistIfFull). Unknown offer => INTERESTED. Private groups join via redeem/approval only.", idempotency: "required", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/participations/:id/approve", actor: "O", purpose: "Approve a pending private join (expectedRevision, capacity check).", idempotency: "required", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/participations/:id/reject", actor: "O", purpose: "Reject a pending private join (reasonCode).", idempotency: "required", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "PATCH", path: "/participations/:id/quantity", actor: "M", purpose: "Change own quantity (offerVersionId). Before final confirmation only; no silent re-confirmation.", idempotency: "required", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/participations/:id/accept-offer", actor: "M", purpose: "Accept the current FINAL offer (offerVersionId, acceptedTerms). Capacity re-checked.", idempotency: "required", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/participations/:id/withdraw", actor: "M", purpose: "Withdraw own participation before execution.", idempotency: "required", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/participations/:id/promote", actor: "O", purpose: "Promote a waitlisted participation FIFO (expectedRevision). Whole quantity only; reserve under lock. The participant must confirm itself.", idempotency: "required", ownerModule: "modules/participation", batch: "B01", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/reports", actor: "V", purpose: "Submit an abuse report (reasonCode, details?). Public or authorized private. Anonymous submissions are rate-limited; suspended public groups stay reportable via a neutral entry.", idempotency: "required", ownerModule: "modules/trust", batch: "B01", status: "NOT_IMPLEMENTED" },
+  // --- B02: confirmation, execution, payment, fulfillment, admin --------
+  { method: "POST", path: "/groups/:id/confirmation-rounds", actor: "O", purpose: "Open a confirmation round (expectedRevision, offerVersionId, deadline). FINAL offer, minimum, current terms, supplier acceptance source. Freezes terms.", idempotency: "required", ownerModule: "modules/commitment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/participations/:id/confirm", actor: "M", purpose: "Confirm in the current round (roundId, offerVersionId, quantity, acceptedTerms, optional acknowledgeExternalRisk). Exact current snapshot; server returns the computed total.", idempotency: "required", ownerModule: "modules/commitment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/reopen", actor: "O", purpose: "Reopen collection (expectedRevision, optional collectionDeadline). Invalidates the round; announced deadline must be valid.", idempotency: "required", ownerModule: "modules/commitment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/groups/:id/execute", actor: "O", purpose: "Record the external order once (expectedRevision, roundId, offerVersionId, optional externalReference). Valid confirmed roster >= min. No automatic purchase call.", idempotency: "required", ownerModule: "modules/fulfillment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/orders/:id/start-fulfillment", actor: "O", purpose: "Record start of delivery (ORDERED → FULFILLING).", idempotency: "required", ownerModule: "modules/fulfillment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/items/:id/report-delivery", actor: "O", purpose: "Report delivery of an item. A report is not proof of receipt.", idempotency: "required", ownerModule: "modules/fulfillment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/items/:id/receive", actor: "M", purpose: "Confirm own receipt after ORDERED. Allowed even while the group is suspended.", idempotency: "required", ownerModule: "modules/fulfillment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/items/:id/report-issue", actor: "M", purpose: "Report an issue on own item (issueCode, details?).", idempotency: "required", ownerModule: "modules/fulfillment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/items/:id/resolve-issue", actor: "M", purpose: "Record own item outcome (RECEIVED / FAILED, reason?). No forced receipt.", idempotency: "required", ownerModule: "modules/fulfillment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "PUT", path: "/groups/:id/payment-instructions", actor: "O", purpose: "Set private external payment instructions (expectedRevision, method, recipient, instructions). Versioned + encrypted; before confirmation; any change requires a new offer version.", idempotency: "required", ownerModule: "modules/payment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "GET", path: "/participations/:id/payment-instructions", actor: "M", purpose: "Decrypted authorized payment instructions DTO. Private external only, ORDERED selected members, no-store.", idempotency: "n/a", ownerModule: "modules/payment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/participations/:id/payment-reports", actor: "M", purpose: "Report an external payment (amountMinor, kind, optional referenceNote). After the order is recorded; amount is bounded; not bank verification.", idempotency: "required", ownerModule: "modules/payment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/payment-reports/:id/acknowledge", actor: "O", purpose: "Organizer acknowledges a payment report. Acknowledgment is not supplier/bank verification.", idempotency: "required", ownerModule: "modules/payment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/payment-reports/:id/dispute", actor: "M", purpose: "Dispute a payment report (reasonCode). Disputed state, audited. (Owner may also dispute per Technical Design §5.)", idempotency: "required", ownerModule: "modules/payment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/payment-reports/:id/resolve", actor: "O", purpose: "Resolve a disputed report (ACKNOWLEDGED / VOIDED) with a reason. No funds movement.", idempotency: "required", ownerModule: "modules/payment", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "GET", path: "/admin/reports", actor: "A", purpose: "Admin abuse-report queue (cursor, state). Minimal fields; no PII export.", idempotency: "n/a", ownerModule: "modules/trust", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/admin/reports/:id/review", actor: "A", purpose: "Review a report (resolution, reason). Audited; MFA + recent re-verification required.", idempotency: "required", ownerModule: "modules/trust", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/admin/groups/:id/suspend", actor: "A", purpose: "Suspend a group (reason). Group lock; recent MFA required. Suspended groups block commercial writes but preserve historical agreement access and receipt/reporting.", idempotency: "required", ownerModule: "modules/trust", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/admin/groups/:id/resume", actor: "A", purpose: "Resume a suspended group (reason). Does not extend deadlines.", idempotency: "required", ownerModule: "modules/trust", batch: "B02", status: "NOT_IMPLEMENTED" },
+  { method: "POST", path: "/admin/users/:id/suspend", actor: "A", purpose: "Suspend a user (reason). Revokes sessions; local deny on every sensitive request.", idempotency: "required", ownerModule: "modules/identity", batch: "B02", status: "NOT_IMPLEMENTED" },
+] as const;
+
+export const ENDPOINT_COUNT = ENDPOINT_MANIFEST.length;
