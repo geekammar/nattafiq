@@ -1,0 +1,108 @@
+@import "tailwindcss";
+@import "@fontsource/tajawal/400.css";
+@import "@fontsource/tajawal/500.css";
+@import "@fontsource/tajawal/700.css";
+
+/*
+ * Nattafiq tokens — Brand Kit v1.0 (docs/brand-kit/code/design-tokens.json).
+ * Tailwind v4 @theme. Semantic foregrounds are used for text on coloured
+ * surfaces; white small text is NEVER used on coral (#FF6B6B, ≈2.8:1 —
+ * see docs/CONTRADICTIONS.md C3).
+ */
+@theme {
+  --color-primary: #0b5ed7;
+  --color-primary-hover: #094db1;
+  --color-primary-soft: #e8f1ff;
+  --color-accent: #ff6b6b;
+  --color-accent-hover: #f45757;
+  --color-accent-soft: #fff0f0;
+  --color-warm: #fdeee7;
+  --color-success: #16a34a;
+  --color-success-soft: #ecfdf3;
+  --color-warning: #f59e0b;
+  --color-warning-soft: #fff7e8;
+  --color-danger: #dc2626;
+  --color-danger-soft: #fef2f2;
+  --color-ink: #17324d;
+  --color-text: #334155;
+  --color-muted: #66758a;
+  --color-border: #d9e2ec;
+  --color-surface: #f7f9fc;
+  --color-card: #ffffff;
+  --color-subtle: #f1f5f9;
+
+  --font-sans: "Tajawal", "Cairo", "Noto Sans Arabic", system-ui, sans-serif;
+
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+
+  --shadow-card: 0 6px 18px rgba(11, 94, 215, 0.08);
+  --shadow-hover: 0 10px 28px rgba(23, 50, 77, 0.12);
+  --shadow-modal: 0 20px 60px rgba(23, 50, 77, 0.16);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-surface font-sans text-text antialiased;
+    line-height: 1.6;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply font-bold text-ink;
+    line-height: 1.3;
+  }
+
+  /* Logical properties for RTL: never use physical left/right margins. */
+  :focus-visible {
+    outline: 3px solid var(--color-primary);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  /* 44px minimum touch targets (brand kit / UX §1). */
+  button,
+  a {
+    min-height: 44px;
+  }
+
+  a:not(.btn) {
+    min-height: 0;
+  }
+}
+
+@layer components {
+  /* Tailwind v4: @apply only accepts real utilities, not custom classes,
+     so .btn-primary/.btn-secondary repeat the base utilities explicitly. */
+  .btn {
+    @apply inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md border border-transparent px-5 text-base font-bold transition;
+  }
+
+  .btn-primary {
+    @apply inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md border border-transparent px-5 text-base font-bold transition bg-primary text-white shadow-card;
+  }
+
+  .btn-primary:hover {
+    @apply bg-primary-hover;
+  }
+
+  .btn-secondary {
+    @apply inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md border px-5 text-base font-bold transition border-border bg-white text-primary;
+  }
+
+  .card {
+    @apply rounded-lg bg-card p-4 shadow-card;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium;
+  }
+}
