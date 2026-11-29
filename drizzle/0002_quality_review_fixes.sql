@@ -1,0 +1,3 @@
+ALTER TABLE "external_payment_records" ADD CONSTRAINT "external_payment_records_group_id_order_id_fulfillment_orders_group_id_id_fk" FOREIGN KEY ("group_id","order_id") REFERENCES "public"."fulfillment_orders"("group_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "fulfillment_orders" ADD CONSTRAINT "fulfillment_orders_currency_egp" CHECK (currency = 'EGP');--> statement-breakpoint
+ALTER TABLE "offer_versions" ADD CONSTRAINT "offer_versions_currency_egp" CHECK (currency = 'EGP');
