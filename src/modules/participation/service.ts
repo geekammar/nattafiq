@@ -36,6 +36,7 @@ import {
 import type { ParticipationDto, RosterItem } from "@/modules/groups/service";
 import { ApiError } from "@/shared/errors";
 import { computeTotal, minorToString } from "@/shared/money";
+import { validateJoin } from "@/shared/policy";
 import { encodeCursor, type PageParams } from "@/shared/pagination";
 import { getPool } from "@/infra/db/client";
 import {
@@ -284,6 +285,27 @@ export async function joinGroup(
     if (idem.kind === "replay" && idem.resultResourceId) {
       const part = await fetchParticipationRow(client, idem.resultResourceId);
       if (part) return buildJoinResponse(client, part);
+    }
+    // SECURITY (repair): publish enforces the MVP policy allowlist,
+    // but join never re-checked it — a stored row with a disabled
+    // combination (e.g. a public group with EXTERNAL_ORGANIZER, only
+    // reachable via direct DB writes now that patchDraft also
+    // validates) would have been joinable. Public groups are COD-only:
+    // reject any other payment mode here, after the replay branch so
+    // an idempotent replay is never masked by a later policy change.
+    const joinPolicy = validateJoin({
+      intent: group.intent as "KNOWN_OFFER" | "SEEK_OFFER",
+      visibility: group.visibility as "PRIVATE" | "PUBLIC_LINK",
+      paymentPolicy: group.payment_policy as
+        | "EXTERNAL_ORGANIZER"
+        | "COD"
+        | "DEPOSIT_COD"
+        | "PROTECTED",
+      fulfillmentPolicy: group.fulfillment_policy as "ORGANIZER" | "SUPPLIER" | "MANAGED",
+      productKind: group.product_kind as "PHYSICAL" | "PERMITTED_DIGITAL" | "OTHER",
+    });
+    if (!joinPolicy.ok) {
+      throw new ApiError("POLICY_DISABLED", joinPolicy.reason);
     }
     assertGroupWritable(group, locked.now);
     if (group.lifecycle !== "COLLECTING") {
