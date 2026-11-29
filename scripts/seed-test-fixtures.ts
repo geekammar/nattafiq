@@ -15,13 +15,22 @@ const FIXTURES = [
   { issuer: "dev-fixture", authSubject: "fixture-admin", displayName: "مسؤول تجريبي" },
 ];
 
+/**
+ * Refuse anything that is not a local/disposable database. The host is
+ * parsed from the URL — a substring test is not enough, because the
+ * scheme itself ("postgres://") contains "postgres:".
+ */
 function looksLikeProduction(url: string): boolean {
   const lower = url.toLowerCase();
-  return (
-    lower.includes("neon.tech") ||
-    lower.includes("prod") ||
-    (!lower.includes("localhost") && !lower.includes("127.0.0.1") && !lower.includes("postgres:"))
-  );
+  if (lower.includes("neon.tech") || lower.includes("prod")) return true;
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return true; // Unparseable URL — refuse rather than guess.
+  }
+  const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "postgres", "db"]);
+  return !LOCAL_HOSTS.has(host);
 }
 
 async function main(): Promise<void> {
