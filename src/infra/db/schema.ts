@@ -34,6 +34,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  check,
   foreignKey,
   index,
   integer,
@@ -156,8 +157,9 @@ export const users = pgTable(
     issuer: text("issuer").notNull(),
     authSubject: text("auth_subject").notNull(),
     displayName: text("display_name").notNull(),
-    /** Private contact, encrypted at rest by the application layer when
-     *  present; nullable and never exposed in public DTOs. */
+    /** Private contact. PLAINTEXT in B00 — do NOT store real contact data
+     *  here until application-layer encryption lands (B01 hardening);
+     *  nullable and never exposed in public DTOs. */
     contactPrivate: text("contact_private"),
     contactVerifiedAt: timestamp("contact_verified_at", { withTimezone: true }),
     suspendedAt: timestamp("suspended_at", { withTimezone: true }),
@@ -238,7 +240,9 @@ export const supplierReferences = pgTable(
     groupId: uuid("group_id").notNull().references(() => groups.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
     publicReferenceUrl: text("public_reference_url"),
-    /** Private supplier contact — never in a public DTO. */
+    /** Private supplier contact. PLAINTEXT in B00 — do NOT store real
+     *  contact data here until application-layer encryption lands
+     *  (B01 hardening); never in a public DTO. */
     privateContact: text("private_contact"),
     createdAt: createdAt(),
   },
@@ -278,6 +282,8 @@ export const offerVersions = pgTable(
   (t) => [
     uniqueIndex("offer_versions_group_version_unique").on(t.groupId, t.versionNo),
     unique("offer_versions_group_id_unique").on(t.groupId, t.id),
+    // MVP currency is EGP only — enforced at the DB layer, not just the wire.
+    check("offer_versions_currency_egp", sql`currency = 'EGP'`),
     foreignKey({
       columns: [t.groupId, t.supplierReferenceId],
       foreignColumns: [supplierReferences.groupId, supplierReferences.id],
@@ -443,6 +449,12 @@ export const externalPaymentRecords = pgTable(
       columns: [t.groupId, t.offerVersionId],
       foreignColumns: [offerVersions.groupId, offerVersions.id],
     }).onDelete("restrict"),
+    // Composite FK (group_id, order_id) — a payment record can only
+    // reference an order from its own group (Database Design §2).
+    foreignKey({
+      columns: [t.groupId, t.orderId],
+      foreignColumns: [fulfillmentOrders.groupId, fulfillmentOrders.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -498,6 +510,8 @@ export const fulfillmentOrders = pgTable(
   (t) => [
     uniqueIndex("fulfillment_orders_group_unique").on(t.groupId),
     unique("fulfillment_orders_group_id_unique").on(t.groupId, t.id),
+    // MVP currency is EGP only — enforced at the DB layer, not just the wire.
+    check("fulfillment_orders_currency_egp", sql`currency = 'EGP'`),
     foreignKey({
       columns: [t.groupId, t.offerVersionId],
       foreignColumns: [offerVersions.groupId, offerVersions.id],
