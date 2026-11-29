@@ -34,7 +34,9 @@ test.describe("B00 smoke", () => {
 
   test("keyboard: tab reaches the primary CTA", async ({ page }) => {
     await page.goto("/");
-    const cta = page.getByRole("link", { name: "اعرف حالة الإطلاق" });
+    // B01 landing: the primary CTA is "أنشئ مجموعة" (the B00
+    // "اعرف حالة الإطلاق" link no longer exists).
+    const cta = page.getByRole("link", { name: "أنشئ مجموعة" }).first();
     await cta.focus();
     await expect(cta).toBeFocused();
   });
