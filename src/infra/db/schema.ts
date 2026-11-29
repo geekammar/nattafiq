@@ -157,10 +157,15 @@ export const users = pgTable(
     issuer: text("issuer").notNull(),
     authSubject: text("auth_subject").notNull(),
     displayName: text("display_name").notNull(),
-    /** Private contact. PLAINTEXT in B00 — do NOT store real contact data
-     *  here until application-layer encryption lands (B01 hardening);
-     *  nullable and never exposed in public DTOs. */
+    /** Private contact, ENCRYPTED (B01, src/infra/crypto/contacts.ts):
+     *  the stored value is a versioned AES-256-GCM envelope
+     *  ("v1.<keyVersion>.<nonce>.<ciphertext>.<tag>", base64 parts),
+     *  never plaintext. contactPrivateKeyVersion records the key that
+     *  produced it (for rotation). Never exposed in public DTOs; the
+     *  organizer roster sees it only when the owner needs it to
+     *  coordinate, and only after the participant's approval. */
     contactPrivate: text("contact_private"),
+    contactPrivateKeyVersion: integer("contact_private_key_version"),
     contactVerifiedAt: timestamp("contact_verified_at", { withTimezone: true }),
     suspendedAt: timestamp("suspended_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -240,10 +245,10 @@ export const supplierReferences = pgTable(
     groupId: uuid("group_id").notNull().references(() => groups.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
     publicReferenceUrl: text("public_reference_url"),
-    /** Private supplier contact. PLAINTEXT in B00 — do NOT store real
-     *  contact data here until application-layer encryption lands
-     *  (B01 hardening); never in a public DTO. */
+    /** Private supplier contact, ENCRYPTED (B01, same envelope as
+     *  users.contact_private). Never plaintext, never in a public DTO. */
     privateContact: text("private_contact"),
+    privateContactKeyVersion: integer("private_contact_key_version"),
     createdAt: createdAt(),
   },
   (t) => [unique("supplier_references_group_id_unique").on(t.groupId, t.id)],
@@ -251,10 +256,12 @@ export const supplierReferences = pgTable(
 
 /* ---------------------------------------------------------- offer versions */
 
-/** Immutable by convention: never UPDATE a published row; publish a new
- *  version instead. Enforced by application code + audit, not by a DB
- *  trigger in B00 (a trigger is a B01 hardening item if the founder
- *  wants it). */
+/** Immutable by convention AND by a database trigger (B01, migration
+ *  0003): a BEFORE UPDATE OR DELETE trigger on offer_versions rejects
+ *  any mutation. A change always publishes a new version (version_no +
+ *  1); the old version is never edited — not even a draft edit, which
+ *  creates a new version instead. Enforced by application code + audit
+ *  + the trigger. */
 export const offerVersions = pgTable(
   "offer_versions",
   {
