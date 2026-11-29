@@ -1,7 +1,9 @@
+import Link from "next/link";
 /**
- * Landing page — B00. Honest status page: what Nattafiq is, how it works,
- * and what is NOT available yet. No fake groups, prices, testimonials,
- * or marketplace listings anywhere on this page.
+ * Landing page — B01. Honest, functional CTAs: create a group, view my
+ * groups / reservations. There is NO public group directory: no public
+ * list endpoint exists, so no listings are shown or invented — groups
+ * are reached through their own links.
  */
 export default function Home() {
   return (
@@ -17,12 +19,15 @@ export default function Home() {
           يجمع الطلبات ويحدّد السعر والكمية والالتزام وطريقة التنفيذ.
         </p>
         <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
-          <a href="#status" className="btn-primary w-full sm:w-auto">
-            اعرف حالة الإطلاق
-          </a>
-          <a href="#how" className="btn-secondary w-full sm:w-auto">
-            كيف يعمل المنتج
-          </a>
+          <Link href="/groups/new" className="btn-primary w-full sm:w-auto">
+            أنشئ مجموعة
+          </Link>
+          <Link href="/my-groups" className="btn-secondary w-full sm:w-auto">
+            مجموعاتي
+          </Link>
+          <Link href="/my-reservations" className="btn-secondary w-full sm:w-auto">
+            حجوزاتي
+          </Link>
         </div>
         <p className="mt-4 text-sm text-muted">
           لا دفع مسبق في المجموعات العامة — الدفع عند الاستلام فقط.
@@ -123,11 +128,11 @@ export default function Home() {
         <h2 id="status-title" className="text-2xl">حالة الإطلاق</h2>
         <div className="card mt-4">
           <p className="text-sm leading-relaxed">
-            هذه نسخة الأساس (B00) من نتفق — قيد المراجعة. <strong>لا توجد
-            مجموعات حقيقية بعد، ولا أسعار، ولا حجوزات.</strong> إنشاء
-            المجموعات والانضمام والتأكيد والتنفيذ تأتي في المراحل التالية
-            (B01/B02) بعد اعتماد الأساس. لن نعرض مجموعات أو أسعارًا أو آراء
-            مستخدمين قبل أن تكون حقيقية.
+            هذه نسخة المنتج الأساسي (B01) من نتفق — قيد الاختبار. يمكنك الآن
+            إنشاء مجموعة ونشرها ومشاركة رابطها، والانضمام إلى مجموعات عبر
+            روابطها. <strong>لا توجد قائمة عامة للمجموعات ولا عروض معروضة
+            هنا</strong> — المجموعات تُشارك عبر روابطها الخاصة، ولن نعرض
+            مجموعات أو أسعارًا أو آراء مستخدمين قبل أن تكون حقيقية.
           </p>
           <p className="mt-3 text-sm text-muted">
             العملة: جنيه مصري (EGP). لا متجر عام ولا قائمة منتجات — نتفق أداة

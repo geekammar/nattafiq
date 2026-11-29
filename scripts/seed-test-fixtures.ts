@@ -10,9 +10,16 @@
 import { Client } from "pg";
 
 const FIXTURES = [
-  { issuer: "dev-fixture", authSubject: "fixture-organizer", displayName: "منظّم تجريبي" },
-  { issuer: "dev-fixture", authSubject: "fixture-buyer", displayName: "مشترٍ تجريبي" },
-  { issuer: "dev-fixture", authSubject: "fixture-admin", displayName: "مسؤول تجريبي" },
+  { id: "00000000-0000-4000-8000-000000000001", issuer: "dev-fixture", authSubject: "fixture-organizer", displayName: "منظّم تجريبي" },
+  { id: "00000000-0000-4000-8000-000000000002", issuer: "dev-fixture", authSubject: "fixture-buyer", displayName: "مشترٍ تجريبي" },
+  { id: "00000000-0000-4000-8000-000000000003", issuer: "dev-fixture", authSubject: "fixture-admin", displayName: "مسؤول تجريبي" },
+  { id: "00000000-0000-4000-8000-000000000004", issuer: "dev-fixture", authSubject: "fixture-buyer-2", displayName: "مشترٍ تجريبي ثانٍ" },
+  { id: "00000000-0000-4000-8000-000000000005", issuer: "dev-fixture", authSubject: "fixture-organizer-2", displayName: "منظّم تجريبي ثانٍ" },
+  // Third/fourth organizers — the refresh e2e suite (tests/e2e/b01-refresh.spec.ts)
+  // uses these so its group creations do not share the 5/24h per-account
+  // budget with b01.spec.ts (see docs/DEPLOYMENT.md §5 / spec headers).
+  { id: "00000000-0000-4000-8000-000000000006", issuer: "dev-fixture", authSubject: "fixture-organizer-3", displayName: "منظّم تجريبي ثالث" },
+  { id: "00000000-0000-4000-8000-000000000007", issuer: "dev-fixture", authSubject: "fixture-organizer-4", displayName: "منظّم تجريبي رابع" },
 ];
 
 /**
@@ -46,11 +53,15 @@ async function main(): Promise<void> {
   await client.connect();
   try {
     for (const f of FIXTURES) {
+      // Explicit ids: the DevFixtureAdapter actors carry these exact
+      // UUIDs (src/infra/auth/adapter.ts), and groups/participations
+      // FK-reference users.id — a random id here would break every
+      // fixture-actor write with an FK violation.
       await client.query(
-        `INSERT INTO users (issuer, auth_subject, display_name)
-         VALUES ($1, $2, $3)
+        `INSERT INTO users (id, issuer, auth_subject, display_name)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT (issuer, auth_subject) DO NOTHING`,
-        [f.issuer, f.authSubject, f.displayName],
+        [f.id, f.issuer, f.authSubject, f.displayName],
       );
     }
     console.log(`Seeded ${FIXTURES.length} synthetic fixture users (dev-fixture issuer).`);

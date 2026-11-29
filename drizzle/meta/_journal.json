@@ -15,6 +15,13 @@
       "when": 1795950130422,
       "tag": "0002_quality_review_fixes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795955710588,
+      "tag": "0003_b01_contacts_and_offer_immutability",
+      "breakpoints": true
     }
   ]
 }

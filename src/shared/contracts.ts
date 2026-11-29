@@ -45,6 +45,20 @@ export const offerPayloadSchema = z
     { message: "unitPriceMinor is required for a FINAL offer", path: ["unitPriceMinor"] },
   );
 
+/** Supplier reference input. The private contact is stored ENCRYPTED
+ *  (src/infra/crypto/contacts.ts) — it is never part of the public
+ *  offer payload and never appears in a public DTO. When provided, its
+ *  name is authoritative and is copied into the offer's supplierName. */
+export const supplierReferenceInputSchema = z
+  .object({
+    name: plainText(200).refine((v) => v.trim().length >= 1, "supplier name is required"),
+    publicReferenceUrl: z.string().url().optional(),
+    /** Private supplier contact (phone/WhatsApp). Encrypted at rest;
+     *  refused entirely when no contact key is configured. */
+    privateContact: plainText(500).optional(),
+  })
+  .strict();
+
 export const createGroupSchema = z
   .object({
     intent: z.enum(["KNOWN_OFFER", "SEEK_OFFER"]),
@@ -56,6 +70,12 @@ export const createGroupSchema = z
     maxUnits: z.number().int().positive().max(10_000).optional(),
     collectionDeadline: isoDateSchema,
     offer: offerPayloadSchema,
+    /** Optional supplier reference row (created with the group). */
+    supplierReference: supplierReferenceInputSchema.optional(),
+    /** Optional organizer private contact for this group. Encrypted at
+     *  rest on the organizer's user row; refused when no contact key
+     *  is configured. */
+    contactPrivate: plainText(500).optional(),
   })
   .strict()
   .refine((g) => g.maxUnits === undefined || g.maxUnits >= g.minUnits, {
@@ -69,7 +89,158 @@ export const joinGroupSchema = z
     offerVersionId: uuidSchema,
     acceptedTerms: z.literal(true),
     waitlistIfFull: z.boolean().optional(),
+    /** Optional participant private contact (phone/WhatsApp) for the
+     *  organizer to coordinate. Encrypted at rest on the participant's
+     *  user row; refused when no contact key is configured. */
+    contactPrivate: plainText(500).optional(),
   })
+  .strict();
+
+/* ------------------------------------------------- B01 command schemas */
+
+/** Owner commands that change the agreement carry expectedRevision
+ *  (optimistic concurrency on groups.revision). */
+export const expectedRevisionSchema = z.number().int().nonnegative();
+
+/** Draft edit (DRAFT only). Every field is optional except
+ *  expectedRevision, but at least one field must change. An `offer`
+ *  field publishes a NEW offer version — offer versions are immutable,
+ *  even in draft (see the 0003 trigger); old draft versions are never
+ *  visible because the group is unpublished. */
+export const draftPatchSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    intent: z.enum(["KNOWN_OFFER", "SEEK_OFFER"]).optional(),
+    visibility: z.enum(["PRIVATE", "PUBLIC_LINK"]).optional(),
+    paymentPolicy: z.enum(["EXTERNAL_ORGANIZER", "COD", "DEPOSIT_COD", "PROTECTED"]).optional(),
+    fulfillmentPolicy: z.enum(["ORGANIZER", "SUPPLIER", "MANAGED"]).optional(),
+    productKind: z.enum(["PHYSICAL", "PERMITTED_DIGITAL", "OTHER"]).optional(),
+    minUnits: z.number().int().positive().max(10_000).optional(),
+    maxUnits: z.number().int().positive().max(10_000).optional(),
+    collectionDeadline: isoDateSchema.optional(),
+    confirmationDeadline: isoDateSchema.optional(),
+    fulfillmentDueAt: isoDateSchema.optional(),
+    offer: offerPayloadSchema.optional(),
+    supplierReference: supplierReferenceInputSchema.optional(),
+    contactPrivate: plainText(500).optional(),
+  })
+  .strict()
+  .refine(
+    (b) =>
+      b.intent !== undefined ||
+      b.visibility !== undefined ||
+      b.paymentPolicy !== undefined ||
+      b.fulfillmentPolicy !== undefined ||
+      b.productKind !== undefined ||
+      b.minUnits !== undefined ||
+      b.maxUnits !== undefined ||
+      b.collectionDeadline !== undefined ||
+      b.confirmationDeadline !== undefined ||
+      b.fulfillmentDueAt !== undefined ||
+      b.offer !== undefined ||
+      b.supplierReference !== undefined ||
+      b.contactPrivate !== undefined,
+    { message: "at least one draft field must change" },
+  )
+  .refine(
+    (b) =>
+      b.maxUnits === undefined ||
+      b.minUnits === undefined ||
+      b.maxUnits >= b.minUnits,
+    { message: "maxUnits must be >= minUnits", path: ["maxUnits"] },
+  );
+
+export const publishGroupSchema = z
+  .object({ expectedRevision: expectedRevisionSchema })
+  .strict();
+
+/** Publish a new immutable offer version. Invalidates the old
+ *  round/acceptances (B02 rounds do not exist yet in B01 — the
+ *  acceptances reset is: RESERVED/CONFIRMED participants on the old
+ *  version return to INTERESTED and must re-accept). Before execution
+ *  only. */
+export const newOfferSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    offer: offerPayloadSchema,
+    supplierReference: supplierReferenceInputSchema.optional(),
+  })
+  .strict();
+
+export const cancelGroupSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    reason: plainText(500),
+  })
+  .strict();
+
+export const createInvitationSchema = z
+  .object({ expiresAt: isoDateSchema.optional() })
+  .strict();
+
+/** Invitation tokens are 32 random bytes, base64url (43 chars). */
+export const redeemInvitationSchema = z
+  .object({
+    token: z.string().min(32).max(128),
+    quantity: z.number().int().positive().max(1000),
+    contactPrivate: plainText(500).optional(),
+  })
+  .strict();
+
+export const approveParticipationSchema = z
+  .object({ expectedRevision: expectedRevisionSchema })
+  .strict();
+
+export const rejectParticipationSchema = z
+  .object({
+    reasonCode: z.enum(["CAPACITY_FULL", "NOT_ELIGIBLE", "OTHER"]),
+  })
+  .strict();
+
+export const quantityPatchSchema = z
+  .object({
+    quantity: z.number().int().positive().max(1000),
+    offerVersionId: uuidSchema,
+  })
+  .strict();
+
+export const acceptOfferSchema = z
+  .object({
+    offerVersionId: uuidSchema,
+    acceptedTerms: z.literal(true),
+  })
+  .strict();
+
+export const promoteParticipationSchema = z
+  .object({ expectedRevision: expectedRevisionSchema })
+  .strict();
+
+/** Share intent (analytics only — C14). */
+export const shareIntentSchema = z
+  .object({
+    channel: z.enum(["WHATSAPP", "TELEGRAM", "COPY", "SYSTEM_SHARE", "OTHER"]),
+  })
+  .strict();
+
+/* ------------------------------------------------- B01 admin schemas */
+
+export const adminReviewReportSchema = z
+  .object({
+    resolution: z.enum(["RESOLVED", "DISMISSED"]),
+    reason: plainText(500),
+  })
+  .strict();
+
+export const adminSuspendGroupSchema = z
+  .object({ reason: plainText(500) })
+  .strict();
+
+export const adminResumeGroupSchema = z
+  .object({ reason: plainText(500) })
+  .strict();
+
+export const adminSuspendUserSchema = z
+  .object({ reason: plainText(500) })
   .strict();
 
 export const confirmParticipationSchema = z
@@ -118,15 +289,27 @@ export const paymentInstructionsSchema = z
 /** Response DTOs (role-scoped; public DTOs never carry secrets or contacts). */
 export const publicGroupDtoSchema = z
   .object({
+    /** Public-safe identifiers the join form needs: the group id is the
+     *  POST /groups/:id/join path param and currentOfferVersionId is the
+     *  stale-offer check. Both are already public (the slug resolves to
+     *  them); the server enforces every rule on join. */
+    id: uuidSchema,
+    currentOfferVersionId: uuidSchema.nullable(),
     slug: z.string(),
     title: z.string(),
     description: z.string().optional(),
     pricingKind: z.enum(["FINAL", "ESTIMATE", "UNKNOWN"]),
     unitPriceMinor: moneyMinorSchema.nullable(),
+    /** Reference (single-buyer) unit price, when the organizer gave one.
+     *  Savings are shown ONLY when this is a valid price above the group
+     *  price — never a fabricated discount. */
+    referencePriceMinor: moneyMinorSchema.nullable(),
     currency: z.literal("EGP"),
     minUnits: z.number().int(),
     maxUnits: z.number().int().nullable(),
     reservedUnits: z.number().int(),
+    /** Distinct participants holding a reservation (units ≠ people). */
+    participantCount: z.number().int(),
     lifecycle: z.string(),
     collectionDeadline: isoDateSchema,
     paymentPolicy: z.string(),
@@ -152,5 +335,182 @@ export const healthResponseSchema = z
     buildSha: z.string(),
     db: z.enum(["connected", "not_configured", "unavailable"]),
     time: z.string(),
+  })
+  .strict();
+
+/* ------------------------------------------------- B01 response DTOs */
+
+/** One offer version as the API returns it (public-safe fields only —
+ *  no private contact, no payment instructions, no secrets). */
+export const offerDtoSchema = z
+  .object({
+    id: uuidSchema,
+    versionNo: z.number().int(),
+    title: z.string(),
+    description: z.string().nullable(),
+    unitLabel: z.string(),
+    pricingKind: z.enum(["FINAL", "ESTIMATE", "UNKNOWN"]),
+    currency: z.literal("EGP"),
+    unitPriceMinor: moneyMinorSchema.nullable(),
+    referencePriceMinor: moneyMinorSchema.nullable(),
+    extraPerUnitMinor: moneyMinorSchema,
+    extraPerParticipantMinor: moneyMinorSchema,
+    supplierName: z.string().nullable(),
+    supplierReferenceUrl: z.string().nullable(),
+    supplierAcceptanceSource: z.string().nullable(),
+    supplierAcceptanceAt: isoDateSchema.nullable(),
+    deliveryTerms: z.string().nullable(),
+    cancellationTerms: z.string().nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/** Authorized group detail (owner / approved member). Pending applicants
+ *  get only their own status — the service returns a different, minimal
+ *  shape for them (see participation status below); this DTO is never
+ *  served to a pending applicant. */
+export const groupDetailDtoSchema = z
+  .object({
+    id: uuidSchema,
+    slug: z.string(),
+    ownerId: uuidSchema,
+    intent: z.enum(["KNOWN_OFFER", "SEEK_OFFER"]),
+    visibility: z.enum(["PRIVATE", "PUBLIC_LINK"]),
+    paymentPolicy: z.string(),
+    fulfillmentPolicy: z.string(),
+    productKind: z.string(),
+    lifecycle: z.string(),
+    moderation: z.string(),
+    minUnits: z.number().int(),
+    maxUnits: z.number().int().nullable(),
+    reservedUnits: z.number().int(),
+    participantCount: z.number().int(),
+    currentOfferVersionId: uuidSchema.nullable(),
+    currentOffer: offerDtoSchema.nullable(),
+    collectionDeadline: isoDateSchema,
+    confirmationDeadline: isoDateSchema.nullable(),
+    fulfillmentDueAt: isoDateSchema.nullable(),
+    revision: z.number().int(),
+    createdAt: isoDateSchema,
+    updatedAt: isoDateSchema,
+  })
+  .strict();
+
+/** One row of GET /me/groups. */
+export const myGroupSummarySchema = z
+  .object({
+    id: uuidSchema,
+    slug: z.string(),
+    title: z.string(),
+    role: z.enum(["OWNER", "PARTICIPANT"]),
+    lifecycle: z.string(),
+    moderation: z.string(),
+    reservedUnits: z.number().int(),
+    minUnits: z.number().int(),
+    collectionDeadline: isoDateSchema,
+    myParticipationState: z.string().nullable(),
+    updatedAt: isoDateSchema,
+  })
+  .strict();
+
+/** One participation, as its owner (the participant) sees it. */
+export const participationDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    groupSlug: z.string(),
+    groupTitle: z.string(),
+    state: z.string(),
+    quantity: z.number().int(),
+    totalMinor: moneyMinorSchema.nullable(),
+    currency: z.literal("EGP"),
+    acceptedOfferVersionId: uuidSchema.nullable(),
+    acceptedAt: isoDateSchema.nullable(),
+    waitlistedAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+    updatedAt: isoDateSchema,
+  })
+  .strict();
+
+/** One row of the participant's own reservation list (/my-reservations).
+ *  Carries the group's current offer version id alongside the accepted
+ *  one so the UI can tell "a new offer needs your acceptance" without
+ *  a second query. Own rows only — the service filters by actor. */
+export const myParticipationSummarySchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    groupSlug: z.string(),
+    groupTitle: z.string().nullable(),
+    state: z.string(),
+    quantity: z.number().int(),
+    acceptedOfferVersionId: uuidSchema.nullable(),
+    currentOfferVersionId: uuidSchema.nullable(),
+    collectionDeadline: isoDateSchema,
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+export type MyParticipationSummary = z.infer<typeof myParticipationSummarySchema>;
+
+/** One roster row, as the group owner sees it. Minimal fields only:
+ *  display name + quantity + state + the accepted offer version.
+ *  Private contact is included ONLY when the participant supplied one
+ *  AND the group needs it for coordination — never in a public DTO. */
+export const rosterItemSchema = z
+  .object({
+    id: uuidSchema,
+    userId: uuidSchema,
+    displayName: z.string(),
+    state: z.string(),
+    quantity: z.number().int(),
+    totalMinor: moneyMinorSchema.nullable(),
+    acceptedOfferVersionId: uuidSchema.nullable(),
+    contactPrivate: z.string().nullable(),
+    waitlistedAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/** Invitation as created — the raw token is returned ONCE, here only.
+ *  It is stored as a SHA-256 hash and can never be read back. */
+export const invitationCreatedDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    token: z.string(),
+    expiresAt: isoDateSchema,
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/** One abuse report in the admin queue. Minimal fields; the reporter
+ *  identity is never exposed to the group owner. */
+export const adminReportDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    groupSlug: z.string().nullable(),
+    reasonCode: z.string(),
+    details: z.string().nullable(),
+    state: z.string(),
+    createdAt: isoDateSchema,
+    reviewedBy: uuidSchema.nullable(),
+    resolution: z.string().nullable(),
+    resolvedAt: isoDateSchema.nullable(),
+  })
+  .strict();
+
+/** Founder analytics summary (counts only — no PII, no per-user data). */
+export const analyticsSummaryDtoSchema = z
+  .object({
+    groupsCreated: z.number().int(),
+    groupsPublished: z.number().int(),
+    reservationsCreated: z.number().int(),
+    reservationsCancelled: z.number().int(),
+    shareIntents: z.number().int(),
+    reportsCreated: z.number().int(),
+    groupsSuspended: z.number().int(),
+    thresholdReached: z.number().int(),
   })
   .strict();

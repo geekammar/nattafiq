@@ -90,6 +90,53 @@ team `ammar-and-asia`, Git-linked to `geekammar/nattafiq`):
   the Vercel dashboard in the browser (signed in as zaidadamy-9296).
   This does not affect runtime behaviour.
 
+## Amendment — controlled deployment workflow (2026-11-29)
+
+This section amends the decision above; the original text is preserved
+unchanged (amend, don't rewrite history).
+
+**What happened.** On 2026-11-29 the Git integration produced **131
+deployments in one day (39 Ready, 92 Error)** and exhausted the Hobby
+plan's 100-deployments-per-day quota, rate-limiting the PR #2 head
+(`api-deployments-young-hobby-team`, first seen ~16:51 EET, likely
+clearing ~16:51 EET 2026-11-30). Root cause: Git CLI push does not work
+in this environment (no credential helper; `gh` unauthenticated; GitHub
+App `push_files` returns 403), so all code reached GitHub via web
+upload in tiny groups of 2–5 files per commit — 61 commits in the B01
+upload window 16:01–16:46 EET alone, 75 commits on
+`batch00/foundation` the same day — and Vercel triggers one preview
+deployment per push, each intermediate commit being an incomplete tree
+whose build fails. Full record: `docs/DEPLOYMENT.md` §1.
+
+**Decision change.** The "Staging" rule above ("the only target that
+may auto-deploy, after CI + migration gate") is tightened: staging
+deploys **only** for complete, tested candidate SHAs tagged `[deploy]`
+in the commit message, after CI passes. All other pushes are skipped
+by the Ignored Build Step. The governing workflow is
+**`docs/DEPLOYMENT.md`** (local-first testing, one web-upload batch
+per coherent change, `[vercel skip]` intermediates, `[deploy]`-only
+builds, rate-limit recovery). The production prohibition is unchanged
+and remains the first check in the gate script.
+
+**Dashboard step (pending).** The Ignored Build Step must be replaced
+on the Vercel dashboard (project `nattafiq`, Settings → Git → Ignored
+Build Step → Custom) with the exact script in `docs/DEPLOYMENT.md`
+§4 — MCP team scope returns 403, so this cannot be done via the
+connector. Until the gate is verified (a `[vercel skip]` push creating
+no deployment, a `[deploy]` push creating exactly one), it is unproven.
+
+**Canonical staging URL update.** The staging URL recorded above
+(`...-batch00-foundation-...`) is superseded for B01: the canonical
+staging environment is now
+`https://nattafiq-git-batch01-core-product-ammar-and-asia.vercel.app`
+(live SHA `d56b689`, Ready 16:44 EET 2026-11-29, verified via
+`/api/v1/healthz`).
+
+**Founder decision (not a requirement).** A GitHub personal access
+token with `contents:write` would enable atomic `git push` and remove
+the web-upload constraint; the workflow must work without it. See
+`docs/DEPLOYMENT.md` §8.
+
 ## Verification still required — BLOCKED
 
 Actual Vercel plan support has **not** been verified in B00. The

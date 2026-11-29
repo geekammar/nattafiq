@@ -112,6 +112,30 @@ export function isGroupTerminal(state: GroupLifecycle): boolean {
   return ["COMPLETED", "CLOSED_WITH_ISSUES", "CANCELLED", "EXPIRED"].includes(state);
 }
 
+/**
+ * Lazy expiry, derived for reads (Database Design §7): a COLLECTING
+ * group past its collection deadline — or a CONFIRMING group past its
+ * confirmation deadline (falling back to the collection deadline) —
+ * reads as EXPIRED. Reads NEVER persist this (no writes in GET);
+ * commands persist it in a separate committed transaction before
+ * rejecting (see expireGroupIfDue in modules/groups).
+ */
+export function effectiveLifecycle(
+  lifecycle: GroupLifecycle,
+  collectionDeadline: Date,
+  confirmationDeadline: Date | null,
+  now: Date,
+): GroupLifecycle {
+  if (lifecycle === "COLLECTING" && now.getTime() > collectionDeadline.getTime()) {
+    return "EXPIRED";
+  }
+  if (lifecycle === "CONFIRMING") {
+    const deadline = confirmationDeadline ?? collectionDeadline;
+    if (now.getTime() > deadline.getTime()) return "EXPIRED";
+  }
+  return lifecycle;
+}
+
 /** Suspension blocks commercial writes but preserves historical access,
  *  reporting, and recording a prior receipt (Database Design §4). */
 export function commercialWritesAllowed(moderation: ModerationState): boolean {

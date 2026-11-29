@@ -147,7 +147,39 @@ that wins. Nothing here is silently resolved. The source documents in
   `src/app/globals.css` via Tailwind v4 `@theme`.
 - **Wins:** Brand Kit v1.0 (later, more specific).
 
-## C12 — Clerk docs/research said `<SignedIn>`/`<SignedOut>`; installed `@clerk/nextjs` 7 (Core 3) removed them
+## C13 — Admin trust endpoints: manifest says B02, the B01 reviewer mission assigns them to B01
+
+- **Conflict:** `docs/API_CONTRACTS.md` and
+  `src/shared/endpoint-manifest.ts` (derived from Technical Design §5)
+  label the five admin endpoints — `GET /admin/reports`,
+  `POST /admin/reports/:id/review`, `POST /admin/groups/:id/suspend`,
+  `POST /admin/groups/:id/resume`, `POST /admin/users/:id/suspend` —
+  as **B02**. The B01 reviewer mission (§6, "Trust and founder
+  operations") explicitly assigns the administrative report queue,
+  group suspension/resumption, and user suspension controls to **B01**,
+  with both negative and positive admin authorization paths tested.
+- **Resolution:** Follow the mission. The five endpoints are implemented
+  in B01; their `batch` labels in the manifest and in
+  `docs/API_CONTRACTS.md` change from B02 to B01. The source documents
+  are not edited — Technical Design §5 remains the origin of the
+  endpoint definitions; only the batch assignment is overridden by the
+  later reviewer decision.
+- **Wins:** B01 reviewer mission (§6) over the original batch plan.
+
+## C14 — Share-intent is an analytics event with no endpoint in Technical Design §5
+
+- **Conflict/uncertainty:** Product Strategy §10 and UX §11 list
+  `share_clicked` as a product event, and the B01 mission (§6) requires
+  share-intent events, but Technical Design §5 defines no endpoint for
+  recording it. The manifest must not invent incompatible endpoints.
+- **Resolution:** B01 adds one additive analytics endpoint,
+  `POST /api/v1/groups/:id/share-intent` (`{ channel }`), recorded as a
+  deduplicated `share_clicked` product event. It changes no existing
+  contract, accepts no business state, and is marked in the manifest as
+  additive (not derived from Technical Design §5). Share intent is
+  explicitly **not** proof of delivery.
+- **Wins:** Product Strategy §10 (event list) + B01 mission §6; no
+  existing contract is altered.
 
 - **Conflict:** The Clerk verification (docs + installed types at the
   time) described the standard v6/v7 API including `<SignedIn>` and

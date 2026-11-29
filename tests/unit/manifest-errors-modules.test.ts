@@ -20,12 +20,16 @@ describe("error envelope", () => {
 });
 
 describe("endpoint manifest", () => {
-  it("has exactly one implemented endpoint in B00 (healthz); the rest are manifest-only", () => {
+  it("has healthz + all 27 B01 endpoints implemented; B02 stays manifest-only", () => {
     const implemented = ENDPOINT_MANIFEST.filter((e) => e.status === "IMPLEMENTED");
-    expect(implemented).toHaveLength(1);
-    expect(implemented[0].method).toBe("GET");
-    expect(implemented[0].path).toBe("/healthz");
-    expect(ENDPOINT_MANIFEST.filter((e) => e.status === "NOT_IMPLEMENTED").length).toBeGreaterThan(30);
+    expect(implemented).toHaveLength(28);
+    expect(implemented.filter((e) => e.batch === "B01")).toHaveLength(27);
+    expect(implemented.filter((e) => e.batch === "B00")).toHaveLength(1);
+    expect(implemented.find((e) => e.method === "GET" && e.path === "/healthz")).toBeDefined();
+    const b02 = ENDPOINT_MANIFEST.filter((e) => e.batch === "B02");
+    expect(b02.length).toBeGreaterThan(0);
+    expect(b02.every((e) => e.status === "NOT_IMPLEMENTED")).toBe(true);
+    expect(ENDPOINT_MANIFEST.filter((e) => e.status === "NOT_IMPLEMENTED").length).toBe(b02.length);
   });
 
   it("has no duplicate method+path entries", () => {
@@ -34,8 +38,15 @@ describe("endpoint manifest", () => {
   });
 
   it("requires idempotency on every sensitive business mutation", () => {
-    const mutations = ENDPOINT_MANIFEST.filter((e) => e.method !== "GET");
+    // The single exception is the analytics-only share-intent endpoint
+    // (C14): it changes no business state, so no idempotency key is
+    // required for it. Every other mutation requires one.
+    const mutations = ENDPOINT_MANIFEST.filter(
+      (e) => e.method !== "GET" && e.path !== "/groups/:id/share-intent",
+    );
     expect(mutations.every((e) => e.idempotency === "required")).toBe(true);
+    const shareIntent = ENDPOINT_MANIFEST.find((e) => e.path === "/groups/:id/share-intent");
+    expect(shareIntent?.ownerModule).toBe("modules/analytics");
   });
 });
 

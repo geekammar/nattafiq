@@ -12,9 +12,12 @@
  * admin and returns to the sign-in page.
  */
 import { redirect } from "next/navigation";
+import Link from "next/link";
 import { ApiError } from "@/shared/errors";
 import { AuthNotConfigured, getAuthAdapter } from "@/infra/auth";
 import { requireClerkAdminStepUp } from "@/infra/auth/clerk";
+import { countOpenReports } from "@/modules/trust/service";
+import { getFounderSummary } from "@/modules/analytics/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -82,6 +85,19 @@ export default async function AdminPage() {
     throw err;
   }
 
+  // Founder summary (counts only, no PII). getFounderSummary takes no
+  // actor by design — admin access was already enforced above
+  // (step-up + requireAdmin), and this page is the only caller.
+  let summary: Awaited<ReturnType<typeof getFounderSummary>> | null = null;
+  let openReports: number | null = null;
+  try {
+    summary = await getFounderSummary();
+    openReports = await countOpenReports(actor);
+  } catch {
+    summary = null;
+    openReports = null;
+  }
+
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="text-3xl">الإدارة</h1>
@@ -112,6 +128,54 @@ export default async function AdminPage() {
           </button>
         </form>
       </div>
+
+      <section aria-labelledby="admin-summary-heading" className="card mt-6 space-y-3 text-sm leading-relaxed">
+        <h2 id="admin-summary-heading" className="text-xl">ملخص المؤسس</h2>
+        {summary === null || openReports === null ? (
+          <p className="text-muted">الملخص غير متاح حاليًا. حاول لاحقًا.</p>
+        ) : (
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div>
+              <dt className="text-muted">مجموعات منشأة</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.groupsCreated}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">مجموعات منشورة</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.groupsPublished}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">حجوزات</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.reservationsCreated}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">حجوزات ملغاة</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.reservationsCancelled}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">نوايا مشاركة</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.shareIntents}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">بلاغات</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.reportsCreated}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">مجموعات موقوفة</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.groupsSuspended}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">بلاغات مفتوحة</dt>
+              <dd className="text-xl font-bold" dir="ltr">{openReports}</dd>
+            </div>
+          </dl>
+        )}
+        <p>
+          <Link href="/admin/reports" className="btn btn-secondary">
+            قائمة بلاغات الإساءة
+            {openReports !== null ? ` (${openReports} مفتوحة)` : ""}
+          </Link>
+        </p>
+      </section>
     </div>
   );
 }
