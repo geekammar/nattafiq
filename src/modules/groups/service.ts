@@ -897,6 +897,34 @@ export async function patchDraft(
     if (body.offer && mergedIntent === "KNOWN_OFFER" && body.offer.pricingKind !== "FINAL") {
       throw new ApiError("POLICY_DISABLED", "A known offer requires a FINAL price");
     }
+    // SECURITY (repair): createGroup and publishGroup both enforce the
+    // MVP policy allowlist, but patchDraft did not — a draft could be
+    // persisted with a disabled combination (e.g. PUBLIC_LINK +
+    // EXTERNAL_ORGANIZER, or DEPOSIT_COD / PROTECTED / MANAGED) and
+    // only fail later at publish. Validate the MERGED policy here so a
+    // disabled payment/fulfillment mode can never be selected and
+    // stored, even in a draft. (Changing one axis at a time still
+    // works: switch the payment policy first, then the visibility.)
+    const mergedPolicy = validatePublication({
+      intent: mergedIntent as "KNOWN_OFFER" | "SEEK_OFFER",
+      visibility: (body.visibility ?? group.visibility) as "PRIVATE" | "PUBLIC_LINK",
+      paymentPolicy: (body.paymentPolicy ?? group.payment_policy) as
+        | "EXTERNAL_ORGANIZER"
+        | "COD"
+        | "DEPOSIT_COD"
+        | "PROTECTED",
+      fulfillmentPolicy: (body.fulfillmentPolicy ?? group.fulfillment_policy) as
+        | "ORGANIZER"
+        | "SUPPLIER"
+        | "MANAGED",
+      productKind: (body.productKind ?? group.product_kind) as
+        | "PHYSICAL"
+        | "PERMITTED_DIGITAL"
+        | "OTHER",
+    });
+    if (!mergedPolicy.ok) {
+      throw new ApiError("POLICY_DISABLED", mergedPolicy.reason);
+    }
 
     // A new supplier reference replaces the old one (a NEW row — the old
     // row stays as history; the new offer version points at the new row).
@@ -1272,6 +1300,25 @@ export async function redeemInvitation(
         participationId: idem.resultResourceId,
         state: part.rows[0]?.state ?? "PENDING_APPROVAL",
       };
+    }
+    // SECURITY (repair): the pre-lock lookup above is only a fast
+    // path — a revoke (or expiry) that lands between that lookup and
+    // this lock must NOT be redeemable. Re-read the invitation row
+    // under the group lock and re-check revoked/expired against the
+    // locked clock. This runs AFTER the replay branch on purpose: a
+    // replay of an already-completed redeem (invitation still valid)
+    // returns its stored participation instead of tripping on the
+    // state its own first execution created.
+    const invRes = await client.query<{
+      revoked_at: Date | null;
+      expires_at: Date;
+    }>(
+      `SELECT revoked_at, expires_at FROM invitations WHERE id = $1 FOR UPDATE`,
+      [invitation.id],
+    );
+    const inv = invRes.rows[0];
+    if (!inv || inv.revoked_at || inv.expires_at.getTime() <= locked.now.getTime()) {
+      throw new ApiError("NOT_FOUND", "Invitation not found");
     }
     assertGroupWritable(group, locked.now);
     if (group.lifecycle !== "COLLECTING") {
