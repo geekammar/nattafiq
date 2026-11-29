@@ -11,6 +11,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Client } from "pg";
+import { formatMigrationError } from "./migration-error";
 
 const MIGRATION_LOCK_KEY = 20261129; // nattafiq migration advisory lock
 
@@ -42,6 +43,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  console.error("Migration failed:", err instanceof Error ? err.message : err);
+  // Print the full cause chain (pg code/detail/hint), not just the
+  // Drizzle wrapper message — see scripts/migration-error.ts. Never
+  // prints connection strings or secrets.
+  console.error(formatMigrationError(err));
   process.exit(1);
 });
