@@ -16,6 +16,18 @@
  * by list position, because both projects share one database and one
  * set of fixture users.
  *
+ * Invitation attempts: this suite uses 1 valid redeem per project run
+ * (the private-invite test). Invalid/expired/revoked token messaging
+ * is covered by tests/e2e/b01-invitations.spec.ts (which owns the
+ * unknown/expired/revoked/malformed cases); the old invalid-token
+ * test that used to live here was removed as redundant in the B01
+ * repair (2026-11-29) to keep the suite-wide invite:ip budget
+ * (10/10min, shared across all e2e files on one database) inside
+ * its limit. CI splits e2e into two jobs on separate disposable
+ * databases (see .github/workflows/ci.yml: e2e-a runs this file +
+ * b01-invitations.spec.ts + smoke.spec.ts, e2e-b runs
+ * b01-refresh.spec.ts).
+ *
  * NOTE: these tests need DATABASE_URL + ALLOW_DEV_AUTH_FIXTURES=true on
  * the dev server. Without a database they fail at the first API call —
  * that is an environment precondition, not a UI failure.
@@ -295,13 +307,6 @@ test.describe("B01 private invite", () => {
     await expect(page.getByText("يحتاج إجراءً الآن:")).toHaveCount(0, { timeout: 15000 });
   });
 
-  test("invalid token shows a neutral error", async ({ page }) => {
-    await setFixture(page, BUYER);
-    await page.goto("/invite/invalid-token-that-is-long-enough-to-pass-validation-123");
-    await waitHydrated(page);
-    await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
-    await expect(page.getByText("الدعوة غير صالحة أو منتهية.")).toBeVisible({ timeout: 15000 });
-  });
 });
 
 test.describe("B01 waitlist + offer re-acceptance", () => {

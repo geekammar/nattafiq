@@ -1,0 +1,245 @@
+/**
+ * B01 private-invitation repair e2e — against the LOCAL dev server only
+ * (pnpm dev, local Postgres + seed-test-fixtures). Never run against a
+ * live URL.
+ *
+ * Covers the invitation UX the repair mission owns:
+ *  - signed-out visitor on /invite/:token is sent to sign-in WITH a
+ *    return to the same invite page (redirect_url);
+ *  - the organizer copy button copies the EXACT complete invite URL
+ *    and reports success honestly ("تم نسخ رابط الدعوة");
+ *  - the organizer can revoke the just-created invitation from the
+ *    dashboard ("إلغاء هذه الدعوة");
+ *  - malformed tokens get the "copy the full link" message;
+ *  - unknown, expired and revoked tokens all show the same neutral
+ *    Arabic message and reveal NO group data.
+ *
+ * The valid-redeem happy path (redeem -> pending -> approve) is
+ * already covered by tests/e2e/b01.spec.ts and is NOT repeated here.
+ *
+ * Rate-limit budget (shared with b01.spec.ts on one database):
+ * group creation is 5/24h per account. This file creates ONE private
+ * group per project run, as fixture-admin — an account b01.spec.ts
+ * never uses — so the ORG_A/ORG_B budgets are untouched.
+ * Invitation redeem attempts are 10/10min per IP (invite:ip) across
+ * the whole suite: b01.spec.ts uses 1 per project run (valid redeem
+ * only — its old invalid-token test was removed as redundant in the
+ * B01 repair, its coverage lives here now), this file uses 3 per
+ * project run (unknown, expired, revoked; the malformed case fails
+ * schema validation BEFORE the limiter), b01-refresh.spec.ts uses 1
+ * per project run (approval test). Combined on one database: 10 per
+ * full run — exactly at the limit. CI therefore splits e2e into two
+ * jobs on separate disposable databases (see
+ * .github/workflows/ci.yml: e2e-a runs b01.spec.ts + this file +
+ * smoke.spec.ts = 8 attempts, e2e-b runs b01-refresh.spec.ts = 2).
+ * Do not add more redeem attempts to any file without re-checking
+ * these budgets first. Repeated local runs on the same database
+ * will hit the budgets and need a database reset.
+ */
+import { randomBytes } from "node:crypto";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+
+test.describe.configure({ timeout: 120_000 });
+
+const ADMIN = "fixture-admin";
+const BUYER = "fixture-buyer";
+const BUYER2 = "fixture-buyer-2";
+
+function apiHeaders(fixture: string) {
+  return { "x-dev-fixture": fixture, "Content-Type": "application/json" };
+}
+
+async function apiPost(request: APIRequestContext, path: string, fixture: string, body: unknown) {
+  const res = await request.post(path, {
+    headers: { ...apiHeaders(fixture), "Idempotency-Key": crypto.randomUUID() },
+    data: body,
+  });
+  if (!res.ok()) {
+    throw new Error(`POST ${path} -> ${res.status()} ${await res.text()}`);
+  }
+  return (await res.json()).data;
+}
+
+/** POST endpoints that answer 204 (no body), e.g. revoke. */
+async function apiPostNoContent(
+  request: APIRequestContext,
+  path: string,
+  fixture: string,
+  body: unknown,
+) {
+  const res = await request.post(path, {
+    headers: { ...apiHeaders(fixture), "Idempotency-Key": crypto.randomUUID() },
+    data: body,
+  });
+  if (res.status() !== 204) {
+    throw new Error(`POST ${path} -> expected 204, got ${res.status()} ${await res.text()}`);
+  }
+}
+
+function futureDeadline(days = 7): string {
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function uniqueTitle(prefix: string) {
+  return `${prefix} ${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+}
+
+/**
+ * Pages render SSR HTML before React hydrates: interacting before
+ * hydration silently loses the input. Wait for network idle after
+ * every navigation and after every action that reloads the page.
+ */
+async function waitForHydration(page: Page) {
+  await page.waitForLoadState("networkidle");
+}
+
+test.describe.serial("B01 invitations — repair", () => {
+  // Serial (one worker per project run): the shared private group below
+  // is created ONCE per project in beforeAll. With fullyParallel the
+  // file's tests shard across workers and beforeAll would run once per
+  // worker — fixture-admin would blow the 5/24h group-creation budget.
+  // One shared private group per project run (see the budget note).
+  let groupId: string;
+  let groupTitle: string;
+
+  test.beforeAll(async ({ request }) => {
+    groupTitle = uniqueTitle("مجموعة دعوات خاصة");
+    const body = {
+      intent: "KNOWN_OFFER",
+      visibility: "PRIVATE",
+      paymentPolicy: "EXTERNAL_ORGANIZER",
+      fulfillmentPolicy: "ORGANIZER",
+      productKind: "PHYSICAL",
+      minUnits: 1,
+      maxUnits: 5,
+      collectionDeadline: futureDeadline(),
+      offer: {
+        title: groupTitle,
+        description: "عرض اختبار دعوات",
+        unitLabel: "قطعة",
+        pricingKind: "FINAL",
+        currency: "EGP",
+        unitPriceMinor: "30000",
+        referencePriceMinor: "35000",
+        extraPerUnitMinor: "0",
+        extraPerParticipantMinor: "0",
+        supplierName: "مورد اختبار",
+        supplierAcceptanceSource: "رسالة واتساب من المورد بتأكيد السعر والكمية",
+        deliveryTerms: "تسليم خلال أسبوع",
+        cancellationTerms: "إلغاء قبل انتهاء التجميع",
+      },
+    };
+    const created = await apiPost(request, "/api/v1/groups", ADMIN, body);
+    const published = await apiPost(request, `/api/v1/groups/${created.group.id}/publish`, ADMIN, {
+      expectedRevision: created.group.revision,
+    });
+    groupId = published.id;
+  });
+
+  async function createInvitation(request: APIRequestContext, body: Record<string, unknown> = {}) {
+    return apiPost(request, `/api/v1/groups/${groupId}/invitations`, ADMIN, body);
+  }
+
+  test("signed-out visitor returns to the same invite after sign-in", async ({ browser, request }) => {
+    const invitation = await createInvitation(request);
+    expect(invitation.token).toBeTruthy();
+
+    // A fresh context carries no fixture header: a signed-out visitor.
+    const ctx = await browser.newContext();
+    const anonPage = await ctx.newPage();
+    try {
+      await anonPage.goto(`/invite/${invitation.token}`);
+      // The invite page redirects to sign-in WITH the invite as the
+      // post-sign-in destination.
+      expect(anonPage.url()).toContain(
+        `/sign-in?redirect_url=%2Finvite%2F${invitation.token}`,
+      );
+      await expect(anonPage.getByRole("heading", { name: "تسجيل الدخول" })).toBeVisible();
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  test("copy button copies the exact complete invite URL, and revoke works from the dashboard", async ({
+    page,
+  }) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.context().setExtraHTTPHeaders({ "x-dev-fixture": ADMIN });
+    await page.goto(`/my-groups/${groupId}`);
+    await waitForHydration(page);
+    await page.getByRole("button", { name: "إنشاء دعوة جديدة" }).click();
+    await expect(page.getByText("تم إنشاء الدعوة — الرابط يظهر مرة واحدة فقط.")).toBeVisible();
+
+    // The displayed URL is the complete absolute invite URL. (The
+    // dashboard also renders ShareButtons for the public group link,
+    // so scope to the invitation card.)
+    const inviteCard = page.locator(".card", { hasText: "تم إنشاء الدعوة — الرابط يظهر مرة واحدة فقط." });
+    const urlText = await inviteCard.locator("p[dir='ltr']").textContent();
+    expect(urlText).toMatch(/^http:\/\/localhost:\d+\/invite\/[A-Za-z0-9_-]{43}$/);
+
+    await page.getByRole("button", { name: "نسخ رابط الدعوة" }).click();
+    await expect(page.getByRole("button", { name: "تم نسخ رابط الدعوة" })).toBeVisible();
+    const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clipboard).toBe(urlText);
+
+    // The dashboard revoke control for the just-created invitation.
+    await page.getByRole("button", { name: "إلغاء هذه الدعوة" }).click();
+    await expect(page.getByText("تم إلغاء الدعوة — الرابط لم يعد صالحًا.")).toBeVisible();
+
+    // The revoked invitation is gone from the UI flow: creating a new
+    // one is offered instead.
+    await expect(page.getByRole("button", { name: "إنشاء دعوة أخرى" })).toBeVisible();
+  });
+
+  test("malformed token tells the user to copy the full link", async ({ page }) => {
+    await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
+    await page.goto("/invite/abc");
+    await waitForHydration(page);
+    await expect(page.getByRole("heading", { name: "دعوة خاصة" })).toBeVisible();
+    await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
+    await expect(
+      page.getByText("رابط الدعوة غير مكتمل أو غير صحيح. تأكد من نسخ الرابط كاملًا من رسالة الدعوة، ثم حاول مجددًا."),
+    ).toBeVisible({ timeout: 15000 });
+    // Nothing about any group leaks onto the page.
+    await expect(page.getByText(groupTitle)).toHaveCount(0);
+  });
+
+  test("unknown token shows the neutral message and no group data", async ({ page }) => {
+    const unknownToken = randomBytes(32).toString("base64url");
+    await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
+    await page.goto(`/invite/${unknownToken}`);
+    await waitForHydration(page);
+    await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
+    await expect(page.getByText("الدعوة غير صالحة أو منتهية.")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(groupTitle)).toHaveCount(0);
+    await expect(page.getByText("مورد اختبار")).toHaveCount(0);
+  });
+
+  test("expired invitation shows the neutral message", async ({ page, request }) => {
+    // Expires 20s from now; redeem after it lapses. The margin must be
+    // generous: on this throttled dev server the first hit to the
+    // invitations route compiles it, which alone can eat a 2s margin
+    // before the server checks the expiry.
+    const invitation = await createInvitation(request, {
+      expiresAt: new Date(Date.now() + 20_000).toISOString(),
+    });
+    await page.waitForTimeout(21_000);
+    await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER2 });
+    await page.goto(`/invite/${invitation.token}`);
+    await waitForHydration(page);
+    await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
+    await expect(page.getByText("الدعوة غير صالحة أو منتهية.")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(groupTitle)).toHaveCount(0);
+  });
+
+  test("revoked invitation shows the neutral message", async ({ page, request }) => {
+    const invitation = await createInvitation(request);
+    await apiPostNoContent(request, `/api/v1/invitations/${invitation.id}/revoke`, ADMIN, {});
+    await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
+    await page.goto(`/invite/${invitation.token}`);
+    await waitForHydration(page);
+    await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
+    await expect(page.getByText("الدعوة غير صالحة أو منتهية.")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(groupTitle)).toHaveCount(0);
+  });
+});
