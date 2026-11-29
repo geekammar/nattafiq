@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Nattafiq social card">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F7F9FC"/>
+      <stop offset="100%" stop-color="#FFF5F5"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="1040" cy="84" r="180" fill="#E8F1FF"/>
+  <circle cx="150" cy="520" r="140" fill="#FDEEE7"/>
+  <g transform="translate(70,120)">
+    <rect x="0" y="0" width="150" height="150" rx="34" fill="#0B5ED7"/>
+    <circle cx="48" cy="52" r="12" fill="#FFFFFF"/>
+    <circle cx="75" cy="43" r="14" fill="#FFFFFF"/>
+    <circle cx="102" cy="52" r="12" fill="#FFFFFF"/>
+    <path d="M28 86c7-13 18-20 32-20s25 7 32 20" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+    <path d="M58 83c4-7 9-11 17-11s13 4 17 11" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round"/>
+    <path d="M32 96h86a10 10 0 0 1 10 10v24a10 10 0 0 1-10 10H32a10 10 0 0 1-10-10v-24a10 10 0 0 1 10-10Z" fill="#FF6B6B"/>
+  </g>
+  <text x="1120" y="170" text-anchor="end" font-family="Tajawal, Cairo, sans-serif" font-weight="700" font-size="120" fill="#17324D">نتفق</text>
+  <text x="1120" y="218" text-anchor="end" font-family="Tajawal, Arial, sans-serif" font-weight="500" font-size="34" fill="#8AA0BC">Nattafiq</text>
+  <rect x="660" y="250" width="460" height="56" rx="28" fill="#FF6B6B"/>
+  <text x="1090" y="288" text-anchor="end" font-family="Tajawal, Cairo, sans-serif" font-weight="700" font-size="34" fill="white">مع بعض، أرخص</text>
+  <text x="1120" y="362" text-anchor="end" font-family="Tajawal, Cairo, sans-serif" font-weight="500" font-size="40" fill="#17324D">اجمع ناس واشترِ بسعر أفضل</text>
+  <text x="1120" y="420" text-anchor="end" font-family="Tajawal, Cairo, sans-serif" font-weight="400" font-size="28" fill="#66758A">منصة للشراء الجماعي، سهلة وواضحة ومصممة للجوال.</text>
+  <g transform="translate(640,470)">
+    <rect width="480" height="88" rx="22" fill="white" stroke="#D9E2EC"/>
+    <text x="430" y="36" text-anchor="end" font-family="Tajawal, Cairo, sans-serif" font-weight="700" font-size="28" fill="#17324D">باقي 3 مشتركين للحصول على السعر الجماعي</text>
+    <rect x="28" y="54" width="424" height="12" rx="6" fill="#DDE5F0"/>
+    <rect x="28" y="54" width="318" height="12" rx="6" fill="#0B5ED7"/>
+  </g>
+</svg>
