@@ -219,6 +219,37 @@ export class DevFixtureAdapter implements AuthAdapter {
         adminReverifiedAt: null,
       },
     ],
+    [
+      // Third/fourth organizers — used ONLY by the refresh e2e suite
+      // (tests/e2e/b01-refresh.spec.ts) so its group creations do not
+      // share the 5/24h per-account budget with b01.spec.ts.
+      "fixture-organizer-3",
+      {
+        userId: "00000000-0000-4000-8000-000000000006",
+        issuer: "dev-fixture",
+        authSubject: "fixture-organizer-3",
+        displayName: "منظّم تجريبي ثالث",
+        verified: true,
+        suspended: false,
+        isAdmin: false,
+        mfaVerified: false,
+        adminReverifiedAt: null,
+      },
+    ],
+    [
+      "fixture-organizer-4",
+      {
+        userId: "00000000-0000-4000-8000-000000000007",
+        issuer: "dev-fixture",
+        authSubject: "fixture-organizer-4",
+        displayName: "منظّم تجريبي رابع",
+        verified: true,
+        suspended: false,
+        isAdmin: false,
+        mfaVerified: false,
+        adminReverifiedAt: null,
+      },
+    ],
   ]);
 
   async getActor(req: Request): Promise<Actor> {
