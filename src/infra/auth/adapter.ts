@@ -1,11 +1,10 @@
 /**
  * Auth adapter — identity comes from the provider SDK server-side only.
  *
- * Source: Technical Design §2, Security §2.
- * Clerk is a CANDIDATE, not a verified choice: no Clerk SDK is installed
- * in B00 and no Clerk keys exist. The ClerkAdapter therefore FAILS CLOSED
- * when the keys are absent — it never falls back to passwords, homemade
- * OTP, or an unauthenticated actor.
+ * Clerk is the verified provider for B00 staging (development instance;
+ * see docs/ADR-002-auth-clerk.md). Without keys the ClerkAdapter FAILS
+ * CLOSED — it never falls back to passwords, homemade OTP, or an
+ * unauthenticated actor.
  *
  * A DevFixtureAdapter exists ONLY when NODE_ENV !== "production" AND
  * ALLOW_DEV_AUTH_FIXTURES === "true". It serves synthetic test users and
@@ -75,25 +74,27 @@ export function requireAdminActor(actor: Actor): Actor {
   return actor;
 }
 
-/** Clerk candidate adapter — NOT VERIFIED in B00. Fails closed. */
+/** Clerk adapter — verified in B00 staging (development instance).
+ *
+ * Identity comes from the Clerk SDK server-side only. Without keys it
+ * fails closed (AuthNotConfigured) — it never falls back to passwords,
+ * homemade OTP, or an unauthenticated actor. Admin step-up
+ * re-verification is enforced by Clerk at the admin boundary (see
+ * requireClerkAdminStepUp); the adapter's requireAdmin additionally
+ * requires real MFA on the session.
+ */
 export class ClerkAdapter implements AuthAdapter {
   constructor() {
     if (!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
       throw new AuthNotConfigured(
-        "Clerk keys are not configured. Clerk is a candidate, not verified — " +
-          "no sign-in is possible until the founder approves the provider and its keys are provisioned.",
+        "Clerk keys are not configured — authenticated routes fail closed.",
       );
     }
-    // The Clerk SDK (@clerk/nextjs) is deliberately NOT installed in B00.
-    // Installing it — and wiring Google/email sign-in, MFA, revocation and
-    // Arabic UX verification — is a B01 task gated on founder approval.
-    throw new AuthNotConfigured(
-      "Clerk SDK is not installed in B00 (pending founder approval of the provider).",
-    );
   }
 
   async getActor(): Promise<Actor> {
-    throw new AuthNotConfigured("Clerk adapter is not operational in B00");
+    const { resolveClerkActor } = await import("./clerk");
+    return resolveClerkActor();
   }
 
   requireVerified(actor: Actor): Actor {
@@ -104,8 +105,10 @@ export class ClerkAdapter implements AuthAdapter {
     return requireAdminActor(actor);
   }
 
-  async revokeSessions(): Promise<void> {
-    throw new AuthNotConfigured("Clerk adapter is not operational in B00");
+  async revokeSessions(userId: string): Promise<void> {
+    // userId here is the Clerk user id (auth_subject), not the internal UUID.
+    const { revokeClerkSessions } = await import("./clerk");
+    await revokeClerkSessions(userId);
   }
 }
 
