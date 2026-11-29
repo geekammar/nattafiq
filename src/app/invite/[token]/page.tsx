@@ -32,7 +32,13 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
       </div>
     );
   }
-  if (!actor.userId) redirect("/sign-in");
+  if (!actor.userId) {
+    // Return to THIS invite page after sign-in: the sign-in page reads
+    // `redirect_url` (validated same-origin by getSafeReturnUrl) and
+    // Clerk redirects back to it. Without this the user lands on
+    // /account and loses the invitation.
+    redirect(`/sign-in?redirect_url=${encodeURIComponent(`/invite/${token}`)}`);
+  }
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
       <InviteRedeem token={token} />
