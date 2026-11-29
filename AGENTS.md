@@ -47,8 +47,10 @@ server-side — never UI-only.
 - Secrets: provider secret stores / protected CI only. Never in git, logs,
   screenshots, or preview URLs. Never request passwords/OTPs/recovery codes
   in chat. Never echo credentials in reports.
-- Auth: Clerk is a **candidate, not verified**. No Clerk SDK installed until
-  the founder approves it. No homemade OTP/password system, ever.
+- Auth: Clerk is **verified for B00 staging** (development instance
+  "Nattafiq", Google + email code; see docs/ADR-002-auth-clerk.md).
+  Production Clerk (and Pro for admin MFA) needs a separate founder
+  decision. No homemade OTP/password system, ever.
   Test fixtures are isolated from production and refuse to run there.
 - Fail closed in production when required configuration is absent.
 - No fabricated data anywhere: no fake users, groups, prices, testimonials,
