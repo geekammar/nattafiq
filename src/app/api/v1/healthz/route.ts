@@ -6,7 +6,7 @@ import { healthResponseSchema } from "@/shared/contracts";
 /**
  * GET /api/v1/healthz — service health + build SHA + DB readiness.
  * No secrets, no PII. Fail-closed: in production, a missing DATABASE_URL
- * is a 503 (the env loader throws on startup in production too).
+ * is a 503 (loadEnv() throws here when required config is absent).
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
