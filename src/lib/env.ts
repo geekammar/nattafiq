@@ -15,6 +15,11 @@ const envSchema = z.object({
   // out-of-band. Empty means nobody is admin (fail closed).
   ADMIN_ALLOWLIST: z.string().optional(),
   PAYMENT_INSTRUCTIONS_KEY_V1: z.string().optional(),
+  // AES-256-GCM key for private contact data (users.contact_private,
+  // supplier_references.private_contact), base64 of 32 random bytes.
+  // Separate key from payment instructions (key separation). If absent,
+  // private contacts cannot be stored at all — never plaintext.
+  CONTACT_ENCRYPTION_KEY_V1: z.string().optional(),
   DEPLOY_SHA: z.string().default("dev-local"),
   FEATURE_PRIVATE_EXTERNAL_PAYMENT: z.enum(["true", "false"]).default("false"),
   FEATURE_DEPOSIT_COD: z.enum(["true", "false"]).default("false"),
