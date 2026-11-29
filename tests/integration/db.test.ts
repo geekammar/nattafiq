@@ -83,6 +83,46 @@ describe.runIf(hasDb)("database invariants (real PostgreSQL)", () => {
     ).rejects.toThrow(/violates foreign key constraint/);
   });
 
+  it("rejects a cross-group FK: a payment record in B cannot reference A's order", async () => {
+    const owner = await makeUser();
+    const groupA = await makeGroup(owner);
+    const groupB = await makeGroup(owner);
+    const offerA = await makeOffer(groupA, owner);
+    const buyer = await makeUser();
+    const participationId = randomUUID();
+    await pool.query(
+      `INSERT INTO participations (id, group_id, user_id, state, quantity, accepted_offer_version_id)
+       VALUES ($1, $2, $3, 'RESERVED', 1, $4)`,
+      [participationId, groupA, buyer, offerA],
+    );
+    const roundId = randomUUID();
+    await pool.query(
+      `INSERT INTO confirmation_rounds (id, group_id, offer_version_id, status, deadline, opened_by)
+       VALUES ($1, $2, $3, 'OPEN', now() + interval '1 day', $4)`,
+      [roundId, groupA, offerA, owner],
+    );
+    const orderA = randomUUID();
+    await pool.query(
+      `INSERT INTO fulfillment_orders (id, group_id, offer_version_id, round_id, executed_by, quantity_total, total_minor, currency, supplier_snapshot, terms_snapshot)
+       VALUES ($1, $2, $3, $4, $5, 1, 1000, 'EGP', '{}', '{}')`,
+      [orderA, groupA, offerA, roundId, owner],
+    );
+    // Cross-group: a record in group B referencing group A's order is rejected.
+    await expect(
+      pool.query(
+        `INSERT INTO external_payment_records (group_id, participation_id, order_id, offer_version_id, amount_minor, kind, state, reported_by)
+         VALUES ($1, $2, $3, $4, 1000, 'PAYMENT_REPORTED', 'REPORTED', $5)`,
+        [groupB, participationId, orderA, offerA, owner],
+      ),
+    ).rejects.toThrow(/violates foreign key constraint/);
+    // Same-group link is fine.
+    await pool.query(
+      `INSERT INTO external_payment_records (group_id, participation_id, order_id, offer_version_id, amount_minor, kind, state, reported_by)
+       VALUES ($1, $2, $3, $4, 1000, 'PAYMENT_REPORTED', 'REPORTED', $5)`,
+      [groupA, participationId, orderA, offerA, owner],
+    );
+  });
+
   it("enforces UNIQUE(group_id, user_id) on participations", async () => {
     const owner = await makeUser();
     const group = await makeGroup(owner);
