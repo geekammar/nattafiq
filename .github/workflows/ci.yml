@@ -90,8 +90,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
-  e2e:
-    name: Playwright smoke (desktop + mobile)
+  # E2E is split into TWO jobs on SEPARATE disposable databases.
+  # Why: the persistent rate limits are per-database buckets
+  # (src/infra/rate-limit.ts). The whole suite on one database
+  # exceeds them: group creation is 5/24h per account and
+  # invitation attempts are 10/10min per IP (invite:ip, shared by
+  # every localhost request). Split budgets per job (desktop +
+  # mobile combined): e2e-a uses 8 invite attempts (b01.spec.ts 2
+  # + b01-invitations.spec.ts 6) and 4 group creations per
+  # organizer; e2e-b uses 2 invite attempts and 4 group creations
+  # on the dedicated fixture-organizer-3/4 accounts. Each job
+  # migrates + seeds its own disposable database. Do NOT merge the
+  # jobs back into one without re-checking these budgets first.
+  e2e-a:
+    name: Playwright smoke A (desktop + mobile)
     runs-on: ubuntu-latest
     needs: [build]
     services:
@@ -129,11 +141,61 @@ jobs:
         run: pnpm db:migrate
       - name: Seed fixture users for the B01 e2e journeys
         run: pnpm seed:test-fixtures
-      - run: pnpm test:e2e
+      - run: pnpm exec playwright test b01.spec.ts b01-invitations.spec.ts smoke.spec.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playwright-screenshots
+          name: playwright-screenshots-a
+          path: |
+            docs/reports/B00-screenshots/
+            docs/reports/B01-screenshots/
+            test-results/
+          if-no-files-found: warn
+
+  e2e-b:
+    name: Playwright refresh (desktop + mobile)
+    runs-on: ubuntu-latest
+    needs: [build]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nattafiq_test
+          POSTGRES_PASSWORD: nattafiq_test
+          POSTGRES_DB: nattafiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      MIGRATION_DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      # B01 e2e uses the dev-fixture header (x-dev-fixture) + seeded
+      # fixture users. Fixtures are dev/test-only and refuse production.
+      ALLOW_DEV_AUTH_FIXTURES: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Migrate the disposable test database (healthz fails closed without it)
+        run: pnpm db:migrate
+      - name: Seed fixture users for the B01 e2e journeys
+        run: pnpm seed:test-fixtures
+      - run: pnpm exec playwright test b01-refresh.spec.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-screenshots-b
           path: |
             docs/reports/B00-screenshots/
             docs/reports/B01-screenshots/
