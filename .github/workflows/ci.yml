@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, batch00/foundation]
+    branches: [main, batch00/foundation, b01/core-product]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -111,6 +111,9 @@ jobs:
     env:
       DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
       MIGRATION_DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      # B01 e2e uses the dev-fixture header (x-dev-fixture) + seeded
+      # fixture users. Fixtures are dev/test-only and refuse production.
+      ALLOW_DEV_AUTH_FIXTURES: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -124,6 +127,8 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - name: Migrate the disposable test database (healthz fails closed without it)
         run: pnpm db:migrate
+      - name: Seed fixture users for the B01 e2e journeys
+        run: pnpm seed:test-fixtures
       - run: pnpm test:e2e
       - uses: actions/upload-artifact@v4
         if: always()
@@ -131,6 +136,7 @@ jobs:
           name: playwright-screenshots
           path: |
             docs/reports/B00-screenshots/
+            docs/reports/B01-screenshots/
             test-results/
           if-no-files-found: warn
 

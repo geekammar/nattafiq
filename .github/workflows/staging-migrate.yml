@@ -63,3 +63,27 @@ jobs:
         run: |
           psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at;"
           psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;"
+          # The latest journal row must be the sha256 of the latest migration
+          # file on disk (drizzle stores sha256 hex of the whole file
+          # content) — proves the migrator ran the checked-out migration
+          # and did not replay an older one.
+          LATEST_FILE=$(ls drizzle/0*.sql | sort | tail -n 1)
+          EXPECTED_HASH=$(sha256sum "$LATEST_FILE" | awk '{print $1}')
+          ACTUAL_HASH=$(psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -t -A -c "SELECT hash FROM drizzle.__drizzle_migrations ORDER BY created_at DESC LIMIT 1;")
+          if [ "$EXPECTED_HASH" != "$ACTUAL_HASH" ]; then
+            echo "Journal hash mismatch for $LATEST_FILE: expected $EXPECTED_HASH, got $ACTUAL_HASH" >&2
+            exit 1
+          fi
+          # The runtime role must hold DML on every table the B01 migration
+          # touches (0003: users, supplier_references). 8 = 4 privileges x 2 tables.
+          GRANT_COUNT=$(psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -t -A -c "SELECT count(*) FROM information_schema.role_table_grants WHERE grantee = 'nattafiq_app' AND table_schema = 'public' AND table_name IN ('users', 'supplier_references') AND privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE');")
+          if [ "$GRANT_COUNT" != "8" ]; then
+            echo "Expected 8 DML grants for nattafiq_app on users/supplier_references, got $GRANT_COUNT" >&2
+            exit 1
+          fi
+          # The offer-immutability trigger (0003) must exist.
+          TRIGGER_COUNT=$(psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -t -A -c "SELECT count(*) FROM pg_trigger WHERE tgname = 'offer_versions_immutable';")
+          if [ "$TRIGGER_COUNT" != "1" ]; then
+            echo "offer_versions_immutable trigger is missing" >&2
+            exit 1
+          fi
