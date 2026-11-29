@@ -105,4 +105,26 @@
   .chip {
     @apply inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium;
   }
+
+  /* B01 form primitives (additive): 48px inputs, logical properties only. */
+  .label {
+    @apply mb-1 block text-sm font-bold text-ink;
+  }
+
+  .input {
+    @apply min-h-[48px] w-full rounded-md border border-border bg-white px-4 py-2 text-base text-text;
+  }
+
+  .input:focus-visible {
+    outline: 3px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  .input[aria-invalid="true"] {
+    @apply border-danger;
+  }
+
+  select.input {
+    @apply appearance-auto;
+  }
 }
