@@ -12,12 +12,26 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import OfferFields, { emptyOffer, type OfferFormValue } from "./offer-fields";
 import { poundsToMinor } from "./format";
 import type { z } from "zod";
-import { invitationCreatedDtoSchema, rosterItemSchema } from "@/shared/contracts";
+import {
+  invitationCreatedDtoSchema,
+  invitationListItemDtoSchema,
+  rosterItemSchema,
+} from "@/shared/contracts";
+
+type InvitationListItem = z.infer<typeof invitationListItemDtoSchema>;
+
+/** Status is derived client-side from revoked_at/expires_at — the list
+ *  endpoint returns metadata only (no status field in the contract). */
+function invitationStatus(inv: InvitationListItem): "ACTIVE" | "REVOKED" | "EXPIRED" {
+  if (inv.revokedAt) return "REVOKED";
+  if (new Date(inv.expiresAt).getTime() <= Date.now()) return "EXPIRED";
+  return "ACTIVE";
+}
 
 type RosterItem = z.infer<typeof rosterItemSchema>;
 type InvitationCreated = z.infer<typeof invitationCreatedDtoSchema>;
@@ -358,6 +372,96 @@ export function InvitationCreator({ groupId }: { groupId: string }) {
   );
 }
 
+export function InvitationList({ groupId }: { groupId: string }) {
+  const [items, setItems] = useState<InvitationListItem[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const router = useRouter();
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/v1/groups/${groupId}/invitations`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { data: InvitationListItem[] };
+      setItems(json.data);
+    } catch {
+      setError("تعذّر تحميل الدعوات.");
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function revoke(id: string) {
+    setError(null);
+    setRevokingId(id);
+    try {
+      await apiFetch<void>(`/api/v1/invitations/${id}/revoke`, { method: "POST", body: {} });
+      await load();
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "تعذّر إلغاء الدعوة.");
+    } finally {
+      setRevokingId(null);
+    }
+  }
+
+  return (
+    <section className="card mt-4" aria-label="الدعوات الحالية">
+      <h3 className="text-lg">الدعوات الحالية</h3>
+      <p className="mt-1 text-sm text-muted">
+        الدعوات تظهر هنا ببياناتها فقط — الرابط يظهر مرة واحدة عند الإنشاء ولا يمكن استرجاعه.
+      </p>
+      {loading ? (
+        <p className="mt-3 text-sm text-muted">جارٍ التحميل…</p>
+      ) : error ? (
+        <p className="mt-3 text-sm font-bold text-danger" role="alert">
+          {error}
+        </p>
+      ) : items === null || items.length === 0 ? (
+        <p className="mt-3 text-sm text-muted">لا توجد دعوات بعد.</p>
+      ) : (
+        <ul className="mt-3 space-y-3">
+          {items.map((inv) => {
+            const status = invitationStatus(inv);
+            return (
+            <li key={inv.id} data-testid="invitation-item" className="border-t pt-3 text-sm">
+              <p>
+                <span className="font-bold">الحالة: </span>
+                {status === "ACTIVE" ? "نشطة" : status === "REVOKED" ? "ملغاة" : "منتهية"}
+              </p>
+              <p className="mt-1 text-muted">
+                أُنشئت: {new Date(inv.createdAt).toLocaleString("ar-EG")} — تنتهي:{" "}
+                {new Date(inv.expiresAt).toLocaleString("ar-EG")}
+                {inv.revokedAt ? ` — أُلغيت: ${new Date(inv.revokedAt).toLocaleString("ar-EG")}` : ""}
+              </p>
+              {status === "ACTIVE" ? (
+                <button
+                  type="button"
+                  className="btn-secondary mt-2 px-4 py-2 text-sm"
+                  disabled={revokingId !== null}
+                  onClick={() => revoke(inv.id)}
+                >
+                  {revokingId === inv.id ? "جارٍ الإلغاء…" : "إلغاء الدعوة"}
+                </button>
+              ) : null}
+            </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function CancelGroupForm({ groupId, groupRevision }: { groupId: string; groupRevision: number }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -432,5 +536,276 @@ export function CancelGroupForm({ groupId, groupRevision }: { groupId: string; g
         </button>
       </div>
     </form>
+  );
+}
+
+/* ------------------------------------------------- B02 confirmation (workstream A) */
+
+import {
+  confirmationStatusDtoSchema,
+  executionOrderDtoSchema,
+} from "@/shared/contracts";
+import { formatDate, formatMoneyMinor } from "./format";
+
+type ConfirmationStatus = z.infer<typeof confirmationStatusDtoSchema>;
+type ExecutionOrder = z.infer<typeof executionOrderDtoSchema>;
+
+/** Local datetime-local value (YYYY-MM-DDTHH:mm) for a future default. */
+function defaultDeadlineLocal(hoursAhead = 48): string {
+  const d = new Date(Date.now() + hoursAhead * 60 * 60 * 1000);
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+/**
+ * ConfirmationSection — organizer confirmation controls on the
+ * dashboard: open a round (COLLECTING), execute / reopen (CONFIRMING),
+ * and the recorded order (ORDERED). Confirmed and reserved units are
+ * always shown separately. Every mutation sends an Idempotency-Key
+ * and refreshes via router.refresh() — no page reload.
+ */
+export function ConfirmationSection({
+  groupId,
+  groupRevision,
+  lifecycle,
+  currentOfferVersionId,
+  canOpenRound,
+  openBlockedReason,
+  status,
+  order,
+}: {
+  groupId: string;
+  groupRevision: number;
+  lifecycle: string;
+  currentOfferVersionId: string | null;
+  canOpenRound: boolean;
+  openBlockedReason: string | null;
+  status: ConfirmationStatus | null;
+  order: ExecutionOrder | null;
+}) {
+  const router = useRouter();
+  const [deadline, setDeadline] = useState(defaultDeadlineLocal());
+  const [reference, setReference] = useState("");
+  const [reopenDeadline, setReopenDeadline] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  async function run(id: string, fn: () => Promise<void>, okMessage: string) {
+    setError(null);
+    setNotice(null);
+    setBusy(id);
+    try {
+      await fn();
+      setNotice(okMessage);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const round = status?.round ?? null;
+  const confirmedUnits = status?.confirmedUnits ?? 0;
+  const reservedUnits = status?.reservedUnits ?? 0;
+  const minUnits = status?.minUnits ?? 0;
+  const canExecute = lifecycle === "CONFIRMING" && round !== null && confirmedUnits >= minUnits && minUnits > 0;
+
+  return (
+    <section className="card" aria-labelledby="confirmation-heading" data-round-id={round?.id ?? undefined}>
+      <h2 id="confirmation-heading" className="text-xl">التأكيد والتنفيذ</h2>
+
+      {lifecycle === "COLLECTING" ? (
+        <div className="mt-3">
+          <p className="text-sm">
+            محجوز: <strong>{reservedUnits} وحدة</strong> — الحد الأدنى: <strong>{minUnits} وحدة</strong>
+          </p>
+          <p className="mt-1 text-sm text-muted">
+            فتح جولة التأكيد يثبّت العرض الحالي وشروطه كما هي، وينقل المجموعة إلى «بانتظار التأكيد».
+            لا يمكن فتح الجولة قبل بلوغ الحد الأدنى وبعرض نهائي.
+          </p>
+          {canOpenRound && currentOfferVersionId ? (
+            <form
+              className="mt-3"
+              aria-label="فتح جولة التأكيد"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!deadline) return setError("حدّد موعد انتهاء جولة التأكيد.");
+                void run(
+                  "open",
+                  () =>
+                    apiFetch(`/api/v1/groups/${groupId}/confirmation-rounds`, {
+                      method: "POST",
+                      body: {
+                        expectedRevision: groupRevision,
+                        offerVersionId: currentOfferVersionId,
+                        deadline: new Date(deadline).toISOString(),
+                      },
+                    }),
+                  "جولة التأكيد مفتوحة — أبلغ المشاركين بتأكيد كمياتهم قبل الموعد.",
+                );
+              }}
+            >
+              <label className="label" htmlFor="confirm-deadline">
+                موعد انتهاء جولة التأكيد *
+              </label>
+              <input
+                id="confirm-deadline"
+                className="input"
+                type="datetime-local"
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
+                required
+              />
+              <button type="submit" className="btn-primary mt-3 w-full" disabled={busy !== null}>
+                {busy === "open" ? "جارٍ…" : "فتح جولة التأكيد"}
+              </button>
+            </form>
+          ) : (
+            <p className="mt-3 text-sm font-bold text-warning" role="status">
+              {openBlockedReason ?? "لا يمكن فتح جولة التأكيد الآن."}
+            </p>
+          )}
+        </div>
+      ) : null}
+
+      {lifecycle === "CONFIRMING" && round ? (
+        <div className="mt-3">
+          <p className="text-sm font-bold" role="status">
+            جولة التأكيد مفتوحة — تنتهي {formatDate(round.deadline)}
+          </p>
+          <p className="mt-2 text-sm">
+            مؤكد: <strong>{confirmedUnits} وحدة</strong> ({status?.confirmedParticipants ?? 0} مشارك)
+            {" — "}محجوز: <strong>{reservedUnits} وحدة</strong>
+            {" — "}الحد الأدنى: <strong>{minUnits} وحدة</strong>
+          </p>
+          <p className="mt-1 text-sm text-muted">
+            التنفيذ يسجّل طلبك الخارجي لدى المورد مرة واحدة فقط — المنصة لا تشتري تلقائيًا.
+            المشاركون الذين لم يؤكدوا لا يُشملون في الطلب.
+          </p>
+          <form
+            className="mt-3"
+            aria-label="تسجيل الطلب الخارجي"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(
+                "execute",
+                () =>
+                  apiFetch(`/api/v1/groups/${groupId}/execute`, {
+                    method: "POST",
+                    body: {
+                      expectedRevision: groupRevision,
+                      roundId: round.id,
+                      offerVersionId: round.offerVersionId,
+                      ...(reference.trim() !== "" ? { externalReference: reference.trim() } : {}),
+                    },
+                  }),
+                "تم تسجيل الطلب — المجموعة الآن «تم الطلب».",
+              );
+            }}
+          >
+            <label className="label" htmlFor="execute-reference">
+              مرجع خارجي لدى المورد (اختياري)
+            </label>
+            <input
+              id="execute-reference"
+              className="input"
+              type="text"
+              maxLength={200}
+              value={reference}
+              onChange={(e) => setReference(e.target.value)}
+              placeholder="مثال: رقم طلب المورد"
+            />
+            <button type="submit" className="btn-primary mt-3 w-full" disabled={busy !== null || !canExecute}>
+              {busy === "execute" ? "جارٍ…" : "تسجيل الطلب"}
+            </button>
+            {!canExecute ? (
+              <p className="mt-2 text-sm text-muted">
+                لا يمكن التنفيذ قبل بلوغ الكمية المؤكدة الحد الأدنى ({minUnits} وحدة).
+              </p>
+            ) : null}
+          </form>
+          <form
+            className="mt-4"
+            aria-label="إعادة فتح التجميع"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(
+                "reopen",
+                () =>
+                  apiFetch(`/api/v1/groups/${groupId}/reopen`, {
+                    method: "POST",
+                    body: {
+                      expectedRevision: groupRevision,
+                      ...(reopenDeadline !== ""
+                        ? { collectionDeadline: new Date(reopenDeadline).toISOString() }
+                        : {}),
+                    },
+                  }),
+                "تمت إعادة فتح التجميع — عادت التأكيدات إلى حجوزات.",
+              );
+            }}
+          >
+            <label className="label" htmlFor="reopen-deadline">
+              موعد جديد لانتهاء التجميع (اختياري)
+            </label>
+            <input
+              id="reopen-deadline"
+              className="input"
+              type="datetime-local"
+              value={reopenDeadline}
+              onChange={(e) => setReopenDeadline(e.target.value)}
+            />
+            <button type="submit" className="btn-secondary mt-3 w-full" disabled={busy !== null}>
+              {busy === "reopen" ? "جارٍ…" : "إعادة فتح التجميع"}
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      {lifecycle === "ORDERED" && order ? (
+        <div className="mt-3">
+          <p className="text-sm font-bold" role="status">
+            تم تسجيل الطلب الخارجي في {formatDate(order.executedAt)}
+          </p>
+          <dl className="mt-2 space-y-1 text-sm">
+            <div className="flex justify-between gap-4">
+              <dt className="text-muted">الكمية المطلوبة</dt>
+              <dd className="font-bold">{order.quantityTotal} وحدة</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-muted">الإجمالي</dt>
+              <dd className="font-bold">{formatMoneyMinor(order.totalMinor)}</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-muted">المشاركون في الطلب</dt>
+              <dd className="font-bold">{order.itemCount}</dd>
+            </div>
+            {order.externalReference ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted">المرجع الخارجي</dt>
+                <dd className="font-bold">{order.externalReference}</dd>
+              </div>
+            ) : null}
+          </dl>
+        </div>
+      ) : null}
+
+      {lifecycle !== "COLLECTING" && lifecycle !== "CONFIRMING" && lifecycle !== "ORDERED" ? (
+        <p className="mt-3 text-sm text-muted">لا توجد إجراءات تأكيد في هذه الحالة.</p>
+      ) : null}
+
+      {notice ? (
+        <p className="mt-3 text-sm font-bold text-success" role="status">
+          {notice}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="mt-3 text-sm font-bold text-danger" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
   );
 }

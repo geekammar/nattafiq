@@ -23,3 +23,5 @@ tests/e2e/screenshots/*.png
 
 # TypeScript incremental build info
 *.tsbuildinfo
+playwright-report-b02/
+docs/reports/*.docx

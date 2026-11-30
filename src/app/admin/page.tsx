@@ -173,6 +173,9 @@ export default async function AdminPage() {
           <Link href="/admin/reports" className="btn btn-secondary">
             قائمة بلاغات الإساءة
             {openReports !== null ? ` (${openReports} مفتوحة)` : ""}
+          </Link>{" "}
+          <Link href="/admin/console" className="btn btn-secondary">
+            وحدة تحكم المؤسس
           </Link>
         </p>
       </section>

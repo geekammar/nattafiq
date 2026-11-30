@@ -65,6 +65,8 @@ import { pseudonymousActorId, writeAudit, writeProductEvent } from "@/infra/audi
 import { checkRateLimit, RATE_LIMITS } from "@/infra/rate-limit";
 import { encryptContact, isContactKeyConfigured } from "@/infra/crypto/contacts";
 import { requireVerifiedActor, type Actor } from "@/infra/auth/adapter";
+import { notifyGroupMembersInTx } from "@/modules/notifications/service";
+import { groupDeepLink } from "@/modules/notifications/index";
 
 /* ------------------------------------------------------------ row types */
 
@@ -452,11 +454,109 @@ export function generatePublicSlug(): string {
 
 /* ------------------------------------------------------------- expiry */
 
+/** One confirmation round row (B02). The partial unique index
+ *  `confirmation_rounds_one_open_per_group` guarantees at most one
+ *  OPEN round per group. */
+export interface RoundRow {
+  id: string;
+  group_id: string;
+  offer_version_id: string;
+  status: string;
+  deadline: Date;
+  opened_by: string;
+  closed_at: Date | null;
+  created_at: Date;
+}
+
+const ROUND_COLUMNS =
+  "id, group_id, offer_version_id, status, deadline, opened_by, closed_at, created_at";
+
+/** The group's OPEN round, if any. Callers hold the group lock first
+ *  (ordered access: group → participation → round → records). */
+export async function fetchOpenRound(
+  client: PoolClient,
+  groupId: string,
+): Promise<RoundRow | null> {
+  const res = await client.query<RoundRow>(
+    `SELECT ${ROUND_COLUMNS} FROM confirmation_rounds
+      WHERE group_id = $1 AND status = 'OPEN' ORDER BY created_at DESC LIMIT 1`,
+    [groupId],
+  );
+  return res.rows[0] ?? null;
+}
+
+export async function fetchRoundRow(
+  client: PoolClient,
+  roundId: string,
+): Promise<RoundRow | null> {
+  const res = await client.query<RoundRow>(
+    `SELECT ${ROUND_COLUMNS} FROM confirmation_rounds WHERE id = $1`,
+    [roundId],
+  );
+  return res.rows[0] ?? null;
+}
+
+/**
+ * Close an OPEN round and invalidate every live confirmation in it.
+ * History is preserved: confirmations are never deleted, only stamped
+ * with invalidated_at. The caller owns the participation-state moves
+ * that go with the close (CONFIRMED → RESERVED on expiry/reopen,
+ * → ORDERED/NOT_SELECTED on execution).
+ */
+export async function invalidateRound(
+  client: PoolClient,
+  roundId: string,
+  newStatus: "SUPERSEDED" | "EXPIRED" | "EXECUTED" | "CANCELLED",
+  now: Date,
+): Promise<void> {
+  await client.query(
+    `UPDATE confirmation_rounds SET status = $2, closed_at = $3 WHERE id = $1 AND status = 'OPEN'`,
+    [roundId, newStatus, now],
+  );
+  await client.query(
+    `UPDATE confirmations SET invalidated_at = $2
+      WHERE round_id = $1 AND invalidated_at IS NULL`,
+    [roundId, now],
+  );
+}
+
+/** SUM(quantity) over CONFIRMED participations whose acceptance is the
+ *  current offer version and whose confirmation in the given round is
+ *  still live. Reserved units are counted separately (see
+ *  reservedUnits) — the two numbers must never be merged. */
+export async function confirmedUnits(
+  client: PoolClient,
+  groupId: string,
+  roundId: string,
+  currentOfferVersionId: string | null,
+): Promise<number> {
+  if (!currentOfferVersionId) return 0;
+  const res = await client.query<{ total: string }>(
+    `SELECT COALESCE(SUM(p.quantity), 0) AS total
+       FROM participations p
+       JOIN confirmations c
+         ON c.participation_id = p.id AND c.round_id = $2 AND c.invalidated_at IS NULL
+      WHERE p.group_id = $1 AND p.state = 'CONFIRMED'
+        AND p.accepted_offer_version_id = $3`,
+    [groupId, roundId, currentOfferVersionId],
+  );
+  return Number(res.rows[0].total);
+}
+
 /**
  * Lazily persist expiry for a group whose deadline passed. Runs in its
  * OWN committed transaction, BEFORE the main command transaction.
  * Non-terminal participations move to EXPIRED; returns true when the
  * group transitioned. Missing groups return false.
+ *
+ * B02 (workstream A): a CONFIRMING group whose round deadline passed
+ * but whose collection deadline has NOT passed does not expire — the
+ * round expires and the group returns to COLLECTING (Database Design
+ * §4: CONFIRMING → COLLECTING on round expiry), CONFIRMED → RESERVED,
+ * live confirmations invalidated (history preserved). Only when the
+ * collection deadline itself passed does the group become EXPIRED —
+ * and then the open round is closed as EXPIRED, its confirmations
+ * invalidated, and CONFIRMED participations expire with the rest.
  */
 export async function expireGroupIfDue(groupId: string): Promise<boolean> {
   try {
@@ -472,13 +572,43 @@ export async function expireGroupIfDue(groupId: string): Promise<boolean> {
       }
       const group = await fetchGroupRow(client, groupId);
       if (!group) return false;
+      // The open round's deadline is authoritative for a CONFIRMING
+      // group (groups.confirmation_deadline mirrors it, but the round
+      // row is the source of truth — a direct edit of one must not
+      // leave the other able to resurrect an expired round).
+      const round =
+        group.lifecycle === "CONFIRMING" ? await fetchOpenRound(client, groupId) : null;
       const effective = effectiveLifecycle(
         group.lifecycle as GroupLifecycle,
         group.collection_deadline,
-        group.confirmation_deadline,
+        round?.deadline ?? group.confirmation_deadline,
         locked.now,
       );
+      // Round expiry without group expiry: CONFIRMING → COLLECTING.
+      if (effective === "COLLECTING" && group.lifecycle === "CONFIRMING") {
+        if (!round) return false;
+        await invalidateRound(client, round.id, "EXPIRED", locked.now);
+        await client.query(
+          `UPDATE participations SET state = 'RESERVED', updated_at = $2
+            WHERE group_id = $1 AND state = 'CONFIRMED'`,
+          [groupId, locked.now],
+        );
+        await client.query(
+          `UPDATE groups SET lifecycle = 'COLLECTING', confirmation_deadline = NULL, updated_at = $2 WHERE id = $1`,
+          [groupId, locked.now],
+        );
+        await writeAudit(client, {
+          groupId,
+          actorId: null,
+          action: "confirmation_round_expired",
+          entityType: "confirmation_round",
+          entityId: round.id,
+          safeAfter: { lifecycle: "COLLECTING", roundStatus: "EXPIRED" },
+        });
+        return true;
+      }
       if (effective !== "EXPIRED" || group.lifecycle === "EXPIRED") return false;
+      if (round) await invalidateRound(client, round.id, "EXPIRED", locked.now);
       await client.query(
         `UPDATE groups SET lifecycle = 'EXPIRED', updated_at = $2 WHERE id = $1`,
         [groupId, locked.now],
@@ -486,7 +616,7 @@ export async function expireGroupIfDue(groupId: string): Promise<boolean> {
       await client.query(
         `UPDATE participations SET state = 'EXPIRED', updated_at = $2
           WHERE group_id = $1
-            AND state IN ('PENDING_APPROVAL', 'INTERESTED', 'RESERVED', 'WAITLISTED')`,
+            AND state IN ('PENDING_APPROVAL', 'INTERESTED', 'RESERVED', 'WAITLISTED', 'CONFIRMED')`,
         [groupId, locked.now],
       );
       await writeAudit(client, {
@@ -1136,6 +1266,18 @@ export async function cancelGroup(
       `UPDATE groups SET lifecycle = 'CANCELLED', revision = revision + 1, updated_at = $2 WHERE id = $1`,
       [groupId, locked.now],
     );
+    // Outbox (same transaction, BEFORE the participation states below
+    // are closed — the fan-out selects on current state): every
+    // non-terminal participant plus the organizer gets one
+    // GROUP_CANCELLED notification. Dedupe key is per user + group.
+    await notifyGroupMembersInTx(client, {
+      groupId,
+      eventType: "GROUP_CANCELLED",
+      entityId: groupId,
+      deepLink: groupDeepLink(group.public_slug),
+      recipientStates: ["PENDING_APPROVAL", "INTERESTED", "RESERVED", "WAITLISTED", "CONFIRMED"],
+      includeOrganizer: true,
+    });
     // Close every non-terminal participation. Memberships are left
     // untouched (a cancelled group keeps its membership history).
     await client.query(

@@ -181,6 +181,8 @@ that wins. Nothing here is silently resolved. The source documents in
 - **Wins:** Product Strategy §10 (event list) + B01 mission §6; no
   existing contract is altered.
 
+## C12 — Clerk Core 3 removed `<SignedIn>` / `<SignedOut>`
+
 - **Conflict:** The Clerk verification (docs + installed types at the
   time) described the standard v6/v7 API including `<SignedIn>` and
   `<SignedOut>` control components. The installed `@clerk/nextjs`
@@ -196,3 +198,63 @@ that wins. Nothing here is silently resolved. The source documents in
 - **Wins:** Installed package source
   (`node_modules/@clerk/nextjs/dist/esm/removedControlComponents.js`)
   and the Vercel build log of deployment `GQirvJKAR2gxzUyb68nGWzCi1wJz`.
+
+## C15 — Payment-report dispute actor: manifest says participant only, Technical Design §5 says participant or organizer
+
+- **Conflict:** The endpoint manifest
+  (`src/shared/endpoint-manifest.ts`, derived from Technical Design §5)
+  labels `POST /payment-reports/:id/dispute` as actor **M** (participant)
+  only, while the Technical Design §5 table itself lists the actor as
+  **M/O** (participant or organizer) and its §5 text says a disputed
+  state is audited without restricting the actor.
+- **Resolution:** Follow the manifest (participant only) unless the
+  reviewer decides otherwise. Rationale: a dispute is a challenge by the
+  party who reported or paid; the organizer already has the
+  acknowledge/resolve controls, so giving the organizer a dispute action
+  as well adds a second path to the same state with no defined
+  difference in effect. The Zod contract
+  (`disputePaymentReportSchema`: `{ reasonCode }`) is actor-neutral, so
+  widening the actor later needs no contract change — only an ACL change
+  in the route. No source document is edited.
+- **Wins:** The manifest (executable source of truth for
+  `docs/API_CONTRACTS.md`) until the reviewer rules otherwise; flagged
+  here so the decision is explicit, not silent.
+
+## C16 — Notification, invitation-list, and founder-console endpoints are B02 contract additions not present in Technical Design §5
+
+- **Conflict/uncertainty:** Technical Design §5 defines no endpoints for
+  notifications (`GET /notifications`, `GET /notifications/:id`,
+  `POST /notifications/:id/read`, `POST /notifications/read-all`,
+  `POST /push-subscriptions`, `DELETE /push-subscriptions/:id`), no
+  `GET /groups/:id/invitations` list endpoint, and no
+  `GET /admin/console` founder-console endpoint. The B02 mission (§5/§6)
+  requires all three areas, and the B02 briefing (§1c/§1d/§1e) confirms
+  none of them exists in the manifest or the source docs.
+- **Resolution:** Add them as additive B02 contract entries in
+  `src/shared/endpoint-manifest.ts` and `docs/API_CONTRACTS.md`, marked
+  NOT_IMPLEMENTED, following the C14 precedent (additive endpoint,
+  documented as such; no existing contract altered). Supporting schema:
+  migration 0004 adds `notifications` and `push_subscriptions`
+  (user-scoped, dedupe-key unique, endpoint unique); invitation listing
+  needs no schema change (read-only over existing `invitations`); the
+  founder console needs no schema change (queries over existing tables +
+  `product_events`). The list endpoint returns invitation metadata only
+  — never tokens (stored as SHA-256 hashes, returned once at creation).
+  Source docs are not edited.
+- **Wins:** B02 mission §5/§6 + B02 briefing §1c/§1d/§1e; C14 precedent
+  for additive endpoints.
+
+## C17 — PWA vs. "no native app" is not a conflict
+
+- **Conflict (apparent only):** The MVP guardrails (AGENTS.md, Product
+  Strategy) forbid native mobile apps, while the founder-approved PWA
+  decision (2026-11-29) makes Nattafiq a mobile-first Progressive Web
+  App with installation, a manifest, and a service worker.
+- **Resolution:** No conflict. A PWA is a web app with optional
+  installation, not a native app: links, offers, auth, and joining work
+  without installation; there is no app-store binary, no native shell,
+  and no native-only capability. The "no native mobile app" guardrail
+  stands unchanged; the PWA decision is recorded as an approved addition
+  to the MVP launch scope, not as an exception to the guardrail.
+- **Wins:** Founder PWA decision (2026-11-29 ~23:28 EET); the "no native
+  app" guardrail as written.

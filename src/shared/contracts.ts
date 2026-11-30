@@ -286,6 +286,261 @@ export const paymentInstructionsSchema = z
   })
   .strict();
 
+/* ------------------------------------------------- B02 command schemas */
+
+/** Open a confirmation round (Technical Design §5): expectedRevision,
+ *  offerVersionId, deadline. FINAL offer, minimum, current terms,
+ *  supplier acceptance source. Freezes terms. */
+export const openConfirmationRoundSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    offerVersionId: uuidSchema,
+    deadline: isoDateSchema,
+  })
+  .strict();
+
+/** Reopen collection (Technical Design §5): expectedRevision, optional
+ *  collectionDeadline. Invalidates the round; the announced deadline
+ *  must be valid (checked server-side against the clock). */
+export const reopenGroupSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    collectionDeadline: isoDateSchema.optional(),
+  })
+  .strict();
+
+/* --------------------------------------- B02 confirmation DTOs (workstream A) */
+
+/** One confirmation round, as the organizer (and the confirming
+ *  participant, for the open round only) sees it. */
+export const confirmationRoundDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    offerVersionId: uuidSchema,
+    status: z.enum(["OPEN", "SUPERSEDED", "EXPIRED", "EXECUTED", "CANCELLED"]),
+    deadline: isoDateSchema,
+    closedAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/** One confirmation: the server-computed total is authoritative. */
+export const confirmationDtoSchema = z
+  .object({
+    id: uuidSchema,
+    participationId: uuidSchema,
+    groupId: uuidSchema,
+    roundId: uuidSchema,
+    offerVersionId: uuidSchema,
+    quantity: z.number().int(),
+    totalMinor: moneyMinorSchema,
+    currency: z.literal("EGP"),
+    state: z.enum(["CONFIRMED", "INVALIDATED"]),
+    confirmedAt: isoDateSchema,
+  })
+  .strict();
+
+/** The recorded external order (execute). No automatic purchase call
+ *  is ever made — this row only records that the organizer placed the
+ *  order externally. */
+export const executionOrderDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    offerVersionId: uuidSchema,
+    roundId: uuidSchema,
+    externalReference: z.string().nullable(),
+    quantityTotal: z.number().int(),
+    totalMinor: moneyMinorSchema,
+    currency: z.literal("EGP"),
+    itemCount: z.number().int(),
+    executedAt: isoDateSchema,
+  })
+  .strict();
+
+/** Confirmation status for one group: the open round (if any) plus the
+ *  confirmed-vs-reserved split. Served to the organizer dashboard and
+ *  to a participant for their own confirmation step. */
+export const confirmationStatusDtoSchema = z
+  .object({
+    groupId: uuidSchema,
+    lifecycle: z.string(),
+    round: confirmationRoundDtoSchema.nullable(),
+    confirmedUnits: z.number().int(),
+    confirmedParticipants: z.number().int(),
+    reservedUnits: z.number().int(),
+    minUnits: z.number().int(),
+  })
+  .strict();
+
+/** Start fulfillment: empty body (Technical Design §5: {}).
+ *  ORDERED → FULFILLING. */
+export const startFulfillmentSchema = z.object({}).strict();
+
+/** Report delivery of an item: empty body (Technical Design §5: {}).
+ *  A report is not proof of receipt. */
+export const reportDeliverySchema = z.object({}).strict();
+
+/** Confirm own receipt: empty body (Technical Design §5: {}). Allowed
+ *  even while the group is suspended. */
+export const receiveItemSchema = z.object({}).strict();
+
+/** Report an issue on own item (Technical Design §5: issueCode,
+ *  details?). No issue-code enum exists in the source docs and
+ *  fulfillment_items.issue_code is free text, so issueCode is plain
+ *  text (max 200, no HTML) — not an invented enum. */
+export const reportIssueSchema = z
+  .object({
+    issueCode: plainText(200).refine((v) => v.trim().length >= 1, "issueCode is required"),
+    details: plainText(1000).optional(),
+  })
+  .strict();
+
+/** Record own item outcome (Technical Design §5: outcome
+ *  RECEIVED/FAILED, reason?). No forced receipt. */
+export const resolveIssueSchema = z
+  .object({
+    outcome: z.enum(["RECEIVED", "FAILED"]),
+    reason: plainText(500).optional(),
+  })
+  .strict();
+
+/** Report an external payment (Technical Design §5: amountMinor, kind,
+ *  referenceNote?). Amount is bounded by moneyMinorSchema; kind is the
+ *  payment_report_kind enum. Not bank verification. */
+export const createPaymentReportSchema = z
+  .object({
+    amountMinor: moneyMinorSchema,
+    kind: z.enum(["PAYMENT_REPORTED", "REFUND_REPORTED"]),
+    referenceNote: plainText(500).optional(),
+  })
+  .strict();
+
+/** Organizer acknowledges a payment report: empty body (Technical
+ *  Design §5: {}). Acknowledgment is not supplier/bank verification. */
+export const acknowledgePaymentReportSchema = z.object({}).strict();
+
+/** Dispute a payment report (Technical Design §5: reasonCode). No
+ *  dispute reason-code enum exists in the source docs, so reasonCode
+ *  is plain text (max 200, no HTML) — not an invented enum. Actor:
+ *  participant only per the manifest; see docs/CONTRADICTIONS.md C15. */
+export const disputePaymentReportSchema = z
+  .object({
+    reasonCode: plainText(200).refine((v) => v.trim().length >= 1, "reasonCode is required"),
+  })
+  .strict();
+
+/** Resolve a disputed report (Technical Design §5 text: resolution
+ *  ACKNOWLEDGED/VOIDED requires a reason, appropriate role, and no
+ *  funds movement). */
+export const resolvePaymentReportSchema = z
+  .object({
+    outcome: z.enum(["ACKNOWLEDGED", "VOIDED"]),
+    reason: plainText(500),
+  })
+  .strict();
+
+/* ------------------------------------------- B02 notification contracts */
+
+/** Cursor-pagination query shared by the B02 list endpoints
+ *  (notifications, invitation list). Limit follows Technical Design §4:
+ *  default 20, max 50 (enforced by src/shared/pagination.ts). */
+export const cursorListQuerySchema = z
+  .object({
+    cursor: z.string().max(500).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
+/** One notification as its owner sees it. Title/body/deepLink are
+ *  safe-only: never sensitive data, never PII beyond what the
+ *  recipient already sees. */
+export const notificationDtoSchema = z
+  .object({
+    id: uuidSchema,
+    eventType: z.string(),
+    groupId: uuidSchema.nullable(),
+    participationId: uuidSchema.nullable(),
+    title: z.string(),
+    body: z.string(),
+    deepLink: z.string().nullable(),
+    readAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/** Mark one notification read: empty body. */
+export const markNotificationReadSchema = z.object({}).strict();
+
+/** Web Push subscription (VAPID). The endpoint is the push-service URL;
+ *  p256dh/auth are base64url key material. No sensitive data is ever
+ *  stored here — only the keys needed to address the subscription. */
+export const createPushSubscriptionSchema = z
+  .object({
+    endpoint: z.string().url().max(2000),
+    p256dh: z
+      .string()
+      .min(10)
+      .max(500)
+      .regex(/^[A-Za-z0-9_-]+={0,2}$/, "p256dh must be base64url"),
+    auth: z
+      .string()
+      .min(10)
+      .max(500)
+      .regex(/^[A-Za-z0-9_-]+={0,2}$/, "auth must be base64url"),
+  })
+  .strict();
+
+/* ----------------------------------------- B02 invitation-list contract */
+
+/** One invitation row as the organizer list returns it — metadata ONLY.
+ *  The token is never revealed (stored as a SHA-256 hash, returned once
+ *  at creation). */
+export const invitationListItemDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    expiresAt: isoDateSchema,
+    revokedAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/* ----------------------------------------- B02 founder-console contracts */
+
+/** One cohort row of the founder-console conversion metrics. `cohort`
+ *  is a YYYY-MM creation-cohort label. Counts only — no PII, no
+ *  per-user data. */
+export const founderConsoleCohortMetricSchema = z
+  .object({
+    cohort: z.string(),
+    groupsPublished: z.number().int(),
+    reservations: z.number().int(),
+    confirmations: z.number().int(),
+    ordersExecuted: z.number().int(),
+    groupsCompleted: z.number().int(),
+  })
+  .strict();
+
+/** Founder console summary (B02): published groups, reservations, final
+ *  confirmations, executed orders, completed purchases, groups requiring
+ *  attention, open reports, overdue fulfillment, and cohort-based
+ *  conversion metrics. Counts only — no PII. */
+export const founderConsoleSummaryDtoSchema = z
+  .object({
+    publishedGroups: z.number().int(),
+    reservations: z.number().int(),
+    finalConfirmations: z.number().int(),
+    executedOrders: z.number().int(),
+    completedPurchases: z.number().int(),
+    groupsRequiringAttention: z.number().int(),
+    openReports: z.number().int(),
+    overdueFulfillment: z.number().int(),
+    conversionByCohort: z.array(founderConsoleCohortMetricSchema),
+  })
+  .strict();
+
 /** Response DTOs (role-scoped; public DTOs never carry secrets or contacts). */
 export const publicGroupDtoSchema = z
   .object({

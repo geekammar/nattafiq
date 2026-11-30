@@ -132,13 +132,26 @@ test.describe("B01 landing", () => {
   test("landing CTAs are functional and honest", async ({ page }) => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /نتفق — مع بعض، أرخص/ })).toBeVisible();
-    await expect(page.getByRole("link", { name: "أنشئ مجموعة" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "مجموعاتي" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "حجوزاتي" })).toBeVisible();
+    // Scoped to #main: the B02 mobile bottom nav has its own
+    // "مجموعاتي" / "حجوزاتي" links, so the unscoped role query matches
+    // two elements on mobile (strict-mode violation).
+    const hero = page.locator("#main");
+    await expect(hero.getByRole("link", { name: "أنشئ مجموعة" })).toBeVisible();
+    await expect(hero.getByRole("link", { name: "مجموعاتي" })).toBeVisible();
+    await expect(hero.getByRole("link", { name: "حجوزاتي" })).toBeVisible();
     // No invented listings anywhere on the landing page.
     await expect(page.getByText("لا توجد قائمة عامة للمجموعات")).toBeVisible();
-    await page.getByRole("link", { name: "أنشئ مجموعة" }).click();
-    await expect(page).toHaveURL(/\/groups\/new/);
+    // The CTA honestly points at /groups/new, but a guest is redirected
+    // to /sign-in by that page (server redirect — creating a group
+    // requires a signed-in verified account). Asserting /groups/new was
+    // racy: after hydration the URL is /groups/new only transiently
+    // during client navigation, while before hydration the server 302
+    // goes straight to /sign-in — that is why this failed on slow and
+    // mobile runs. The deterministic guest outcome is /sign-in.
+    await expect(hero.getByRole("link", { name: "أنشئ مجموعة" })).toHaveAttribute("href", "/groups/new");
+    await waitHydrated(page);
+    await hero.getByRole("link", { name: "أنشئ مجموعة" }).click();
+    await expect(page).toHaveURL(/\/sign-in/);
   });
 
   test("no horizontal overflow on desktop and mobile", async ({ page }) => {

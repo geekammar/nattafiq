@@ -25,6 +25,24 @@ export const RATE_LIMITS = {
   reportPerAccount: { name: "report:account", limit: 5, windowMs: 60 * 60 * 1000 },
   reportPerIp: { name: "report:ip", limit: 20, windowMs: 60 * 60 * 1000 },
   inviteAttemptPerAccount: { name: "invite:account", limit: 10, windowMs: 10 * 60 * 1000 },
+  // --- B02 rules (integrator, 2026-11-30; workstream A adds roundOpen/reopen).
+  // Budgets are deliberately generous per account: a participant confirms /
+  // reports / receives at most once per round, order, or item, so a tight
+  // budget would only punish retries and e2e journeys, not abuse. The binding
+  // e2e constraint stays group creation (5/24h per organizer) — the B02 e2e
+  // job (e2e-c) must spread groups across fixture organizers the same way
+  // e2e-a/e2e-b do. All rules are per-account; no per-IP rule is added for
+  // these because every localhost e2e request shares one IP and a per-IP
+  // budget would cap the whole suite.
+  confirmPerAccount: { name: "confirm:account", limit: 30, windowMs: 10 * 60 * 1000 },
+  roundOpenPerAccount: { name: "confirmation-round:account", limit: 10, windowMs: 60 * 60 * 1000 },
+  reopenPerAccount: { name: "reopen:account", limit: 10, windowMs: 60 * 60 * 1000 },
+  executePerAccount: { name: "execute:account", limit: 10, windowMs: 10 * 60 * 1000 },
+  paymentReportPerAccount: { name: "payment-report:account", limit: 20, windowMs: 10 * 60 * 1000 },
+  paymentActionPerAccount: { name: "payment-action:account", limit: 30, windowMs: 10 * 60 * 1000 },
+  fulfillmentActionPerAccount: { name: "fulfillment-action:account", limit: 30, windowMs: 10 * 60 * 1000 },
+  notificationReadPerAccount: { name: "notification-read:account", limit: 60, windowMs: 10 * 60 * 1000 },
+  pushSubscriptionPerAccount: { name: "push-subscription:account", limit: 10, windowMs: 10 * 60 * 1000 },
 } as const satisfies Record<string, RateLimitRule>;
 
 export interface RateLimitResult {

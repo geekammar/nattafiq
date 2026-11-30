@@ -445,6 +445,8 @@ export const externalPaymentRecords = pgTable(
     reportedAt: timestamp("reported_at", { withTimezone: true }).defaultNow().notNull(),
     acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
     referenceNote: text("reference_note"),
+    disputeReasonCode: text("dispute_reason_code"),
+    resolveReason: text("resolve_reason"),
   },
   (t) => [
     index("external_payment_records_group_idx").on(t.groupId, t.state),
@@ -543,6 +545,7 @@ export const fulfillmentItems = pgTable(
     reportedAt: timestamp("reported_at", { withTimezone: true }),
     receivedAt: timestamp("received_at", { withTimezone: true }),
     issueCode: text("issue_code"),
+    issueDetails: text("issue_details"),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -652,4 +655,59 @@ export const rateLimitBuckets = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [index("rate_limit_buckets_window_idx").on(t.windowStart)],
+);
+
+/* ------------------------------------------- B02: notifications / push */
+
+/** User-scoped in-app notifications (B02, migration 0004). `userId` is
+ *  the actor identity as text (the issuer-scoped auth subject the
+ *  identity adapter stores), deliberately NOT a FK to users.id:
+ *  notifications are always filtered by the session actor and must
+ *  survive user-row changes. `dedupeKey` is UNIQUE so one committed
+ *  product event creates at most one notification. Title/body/deepLink
+ *  are safe-only — never sensitive data, never PII beyond what the
+ *  recipient already sees. Notification records are written in the same
+ *  transaction as the business write (outbox) and delivered/read only
+ *  afterwards — never sent inside an uncommitted transaction. */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: id(),
+    userId: text("user_id").notNull(),
+    eventType: text("event_type").notNull(),
+    groupId: uuid("group_id"),
+    participationId: uuid("participation_id"),
+    dedupeKey: text("dedupe_key").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    deepLink: text("deep_link"),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("notifications_dedupe_key_unique").on(t.dedupeKey),
+    index("notifications_user_created_idx").on(t.userId, t.createdAt),
+  ],
+);
+
+/** User-scoped Web Push (VAPID) subscriptions (B02, migration 0004).
+ *  Opt-in only; `endpoint` is UNIQUE (one subscription per push
+ *  endpoint). Revocation is a timestamp, never a delete, so
+ *  expired-endpoint cleanup stays auditable. */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: id(),
+    userId: text("user_id").notNull(),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: createdAt(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("push_subscriptions_endpoint_unique").on(t.endpoint),
+    index("push_subscriptions_user_idx").on(t.userId),
+  ],
 );

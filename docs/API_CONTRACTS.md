@@ -1,15 +1,23 @@
-# API_CONTRACTS.md — endpoint ownership manifest (B01)
+# API_CONTRACTS.md — endpoint ownership manifest (B02)
 
 Source: Technical Design §5
 (`docs/source/Nattafiq_Technical_Design_API_Contracts_v1.0_AR.md`), with
 Database Design §2 and Security §5/§8. The executable form of this manifest
 is `src/shared/endpoint-manifest.ts` — keep the two in sync.
 
-**B01 status: the B01 endpoints below are implemented in batch B01;
-B02 endpoints remain NOT IMPLEMENTED.** Only `GET /api/v1/healthz` was
+**B02 status: all B01 and B02 endpoints below are implemented.** Only `GET /api/v1/healthz` was
 implemented in B00. The five admin endpoints were relabelled B02 → B01
 by the B01 reviewer mission — see `docs/CONTRADICTIONS.md` C13. The
 share-intent endpoint is a B01 additive analytics endpoint — see C14.
+The invitation-list, notification, push-subscription, and
+founder-console endpoints are B02 additive contract entries (not in
+Technical Design §5) — see C16; they were flipped to IMPLEMENTED at the
+B02 integration (2026-11-30) once the workstream routes existed. The 15
+B02 endpoints from Technical Design §5 plus these 8 additive entries make
+23 B02 entries in total, all implemented. Web Push DELIVERY itself is
+PENDING (no VAPID keys, no push sender wired — see
+docs/b02-notifications-web-push.md); only the subscription-storage and
+opt-in endpoints are implemented.
 
 Base: `/api/v1`. JSON UTF-8. Zod strict (unknown keys rejected). UUIDs.
 ISO 8601 UTC. Money: minor units (EGP piasters) as **decimal strings** in
@@ -60,21 +68,29 @@ JSON, `bigint` on the server. No floats.
 | POST /admin/groups/:id/resume | A | Resume group (reason); does not extend deadlines | required | modules/trust | B01 | ✅ IMPLEMENTED |
 | POST /admin/users/:id/suspend | A | Suspend user (reason); revoke sessions; local deny | required | modules/identity | B01 | ✅ IMPLEMENTED |
 | POST /groups/:id/share-intent | V | Record a share-intent event (channel); analytics only, not proof of delivery (additive, C14) | n/a | modules/analytics | B01 | ✅ IMPLEMENTED |
-| POST /groups/:id/confirmation-rounds | O | Open confirmation round; FINAL offer, min, supplier acceptance source; freezes terms | required | modules/commitment | B02 | NOT IMPLEMENTED |
-| POST /participations/:id/confirm | M | Confirm in current round; exact snapshot; server returns computed total | required | modules/commitment | B02 | NOT IMPLEMENTED |
-| POST /groups/:id/reopen | O | Reopen collection; invalidates round; valid announced deadline | required | modules/commitment | B02 | NOT IMPLEMENTED |
-| POST /groups/:id/execute | O | Record external order once; confirmed roster ≥ min; no automatic purchase call | required | modules/fulfillment | B02 | NOT IMPLEMENTED |
-| POST /orders/:id/start-fulfillment | O | Record start of delivery (ORDERED → FULFILLING) | required | modules/fulfillment | B02 | NOT IMPLEMENTED |
-| POST /items/:id/report-delivery | O | Report delivery; a report is not proof | required | modules/fulfillment | B02 | NOT IMPLEMENTED |
-| POST /items/:id/receive | M | Confirm own receipt after ORDERED; allowed under suspension | required | modules/fulfillment | B02 | NOT IMPLEMENTED |
-| POST /items/:id/report-issue | M | Report issue on own item | required | modules/fulfillment | B02 | NOT IMPLEMENTED |
-| POST /items/:id/resolve-issue | M | Record own outcome RECEIVED/FAILED; no forced receipt | required | modules/fulfillment | B02 | NOT IMPLEMENTED |
-| PUT /groups/:id/payment-instructions | O | Set private external instructions; versioned + encrypted; before confirmation; change requires new offer version | required | modules/payment | B02 | NOT IMPLEMENTED |
-| GET /participations/:id/payment-instructions | M | Decrypted authorized DTO; private external only, ORDERED selected, no-store | n/a | modules/payment | B02 | NOT IMPLEMENTED |
-| POST /participations/:id/payment-reports | M | Report external payment; bounded amount; not bank verification | required | modules/payment | B02 | NOT IMPLEMENTED |
-| POST /payment-reports/:id/acknowledge | O | Organizer acknowledges a report; not supplier/bank verification | required | modules/payment | B02 | NOT IMPLEMENTED |
-| POST /payment-reports/:id/dispute | M | Dispute a payment report (reasonCode); audited | required | modules/payment | B02 | NOT IMPLEMENTED |
-| POST /payment-reports/:id/resolve | O | Resolve disputed report (ACKNOWLEDGED/VOIDED) with reason; no funds movement | required | modules/payment | B02 | NOT IMPLEMENTED |
+| POST /groups/:id/confirmation-rounds | O | Open confirmation round; FINAL offer, min, supplier acceptance source; freezes terms | required | modules/commitment | B02 | ✅ IMPLEMENTED |
+| POST /participations/:id/confirm | M | Confirm in current round; exact snapshot; server returns computed total | required | modules/commitment | B02 | ✅ IMPLEMENTED |
+| POST /groups/:id/reopen | O | Reopen collection; invalidates round; valid announced deadline | required | modules/commitment | B02 | ✅ IMPLEMENTED |
+| POST /groups/:id/execute | O | Record external order once; confirmed roster ≥ min; no automatic purchase call | required | modules/fulfillment | B02 | ✅ IMPLEMENTED |
+| POST /orders/:id/start-fulfillment | O | Record start of delivery (ORDERED → FULFILLING) | required | modules/fulfillment | B02 | ✅ IMPLEMENTED |
+| POST /items/:id/report-delivery | O | Report delivery; a report is not proof | required | modules/fulfillment | B02 | ✅ IMPLEMENTED |
+| POST /items/:id/receive | M | Confirm own receipt after ORDERED; allowed under suspension | required | modules/fulfillment | B02 | ✅ IMPLEMENTED |
+| POST /items/:id/report-issue | M | Report issue on own item | required | modules/fulfillment | B02 | ✅ IMPLEMENTED |
+| POST /items/:id/resolve-issue | M | Record own outcome RECEIVED/FAILED; no forced receipt | required | modules/fulfillment | B02 | ✅ IMPLEMENTED |
+| PUT /groups/:id/payment-instructions | O | Set private external instructions; versioned + encrypted; before confirmation; change requires new offer version | required | modules/payment | B02 | ✅ IMPLEMENTED |
+| GET /participations/:id/payment-instructions | M | Decrypted authorized DTO; private external only, ORDERED selected, no-store | n/a | modules/payment | B02 | ✅ IMPLEMENTED |
+| POST /participations/:id/payment-reports | M | Report external payment; bounded amount; not bank verification | required | modules/payment | B02 | ✅ IMPLEMENTED |
+| POST /payment-reports/:id/acknowledge | O | Organizer acknowledges a report; not supplier/bank verification | required | modules/payment | B02 | ✅ IMPLEMENTED |
+| POST /payment-reports/:id/dispute | M | Dispute a payment report (reasonCode); audited | required | modules/payment | B02 | ✅ IMPLEMENTED |
+| POST /payment-reports/:id/resolve | O | Resolve disputed report (ACKNOWLEDGED/VOIDED) with reason; no funds movement | required | modules/payment | B02 | ✅ IMPLEMENTED |
+| GET /groups/:id/invitations | O | List invitations, metadata only (id, expires_at, revoked_at, created_at); NEVER the token (additive, C16) | n/a | modules/groups | B02 | ✅ IMPLEMENTED |
+| GET /notifications | U | List own notifications (cursor, read/unread); user-scoped only (additive, C16) | n/a | modules/notifications | B02 | ✅ IMPLEMENTED |
+| GET /notifications/:id | U | Get one own notification; user-scoped only (additive, C16) | n/a | modules/notifications | B02 | ✅ IMPLEMENTED |
+| POST /notifications/:id/read | U | Mark one own notification read (additive, C16) | required | modules/notifications | B02 | ✅ IMPLEMENTED |
+| POST /notifications/read-all | U | Mark all own notifications read (additive, C16) | required | modules/notifications | B02 | ✅ IMPLEMENTED |
+| POST /push-subscriptions | U | Create opt-in Web Push (VAPID) subscription for the signed-in user; explicit consent, no prompt on page load (additive, C16) | required | modules/notifications | B02 | ✅ IMPLEMENTED |
+| DELETE /push-subscriptions/:id | U | Revoke own Web Push subscription (revoked_at, never a hard delete) (additive, C16) | required | modules/notifications | B02 | ✅ IMPLEMENTED |
+| GET /admin/console | A | Founder console summary: published groups, reservations, final confirmations, executed orders, completed purchases, groups requiring attention, open reports, overdue fulfillment, cohort conversion; MFA + recent re-verification (additive, C16) | n/a | modules/analytics | B02 | ✅ IMPLEMENTED |
 
 ## Offer payload (Technical Design §5)
 

@@ -32,6 +32,9 @@ export default function ParticipationActions({
   currentExtraPerUnitMinor,
   currentExtraPerParticipantMinor,
   groupSlug,
+  groupLifecycle = null,
+  confirmationRound = null,
+  isExternalTransfer = false,
 }: {
   participation: Participation;
   currentOfferVersionId: string | null;
@@ -40,17 +43,34 @@ export default function ParticipationActions({
   currentExtraPerUnitMinor: string;
   currentExtraPerParticipantMinor: string;
   groupSlug: string;
+  /** B02: the group's lifecycle + open confirmation round (if any). */
+  groupLifecycle?: string | null;
+  confirmationRound?: { id: string; offerVersionId: string; deadline: string } | null;
+  isExternalTransfer?: boolean;
 }) {
   const [quantity, setQuantity] = useState(participation.quantity);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [acknowledgeRisk, setAcknowledgeRisk] = useState(false);
   const router = useRouter();
 
   const acceptedCurrent =
     participation.acceptedOfferVersionId !== null &&
     currentOfferVersionId !== null &&
     participation.acceptedOfferVersionId === currentOfferVersionId;
+
+  // B02: the confirmation step is open only while the group is
+  // CONFIRMING with a round on the current offer, for a RESERVED
+  // participation. The quantity is frozen during confirmation — it
+  // must equal the reserved quantity.
+  const canConfirm =
+    groupLifecycle === "CONFIRMING" &&
+    confirmationRound !== null &&
+    currentOfferVersionId !== null &&
+    confirmationRound.offerVersionId === currentOfferVersionId &&
+    participation.state === "RESERVED" &&
+    acceptedCurrent;
 
   const newTotal =
     currentPricingKind === "FINAL" && currentUnitPriceMinor !== null
@@ -78,8 +98,13 @@ export default function ParticipationActions({
     }
   }
 
-  const canChange = ["INTERESTED", "RESERVED", "WAITLISTED"].includes(participation.state);
+  // During CONFIRMING the quantity and the offer acceptance are
+  // frozen — only confirmation (or withdrawal) is possible.
+  const isConfirming = groupLifecycle === "CONFIRMING";
+  const canChange =
+    !isConfirming && ["INTERESTED", "RESERVED", "WAITLISTED"].includes(participation.state);
   const canAccept =
+    !isConfirming &&
     currentOfferVersionId !== null &&
     currentPricingKind === "FINAL" &&
     ["INTERESTED", "RESERVED"].includes(participation.state) &&
@@ -88,7 +113,12 @@ export default function ParticipationActions({
 
   return (
     <div className="space-y-4">
-      {acceptedCurrent ? (
+      {participation.state === "CONFIRMED" ? (
+        <p className="card border-s-4 border-success bg-success-soft text-sm font-bold" role="status">
+          أكّدتَ مشاركتك في جولة التأكيد — كميتك {participation.quantity} وحدة
+          {participation.totalMinor ? `، والإجمالي ${formatMoneyMinor(participation.totalMinor)}` : ""}.
+        </p>
+      ) : acceptedCurrent ? (
         <p className="card border-s-4 border-success bg-success-soft text-sm font-bold" role="status">
           قبلتَ العرض الحالي.
           {participation.acceptedAt ? ` (قُبل في ${new Date(participation.acceptedAt).toLocaleString("ar-EG")})` : ""}
@@ -100,6 +130,68 @@ export default function ParticipationActions({
           لم تقبل العرض الحالي بعد — بما فيه عرض جديد نُشر بعد قبول سابق أو بعد تغيير الكمية. اقبله صراحةً
           أدناه.
         </p>
+      ) : null}
+
+      {canConfirm && confirmationRound ? (
+        <form
+          className="card border-s-4 border-primary"
+          aria-label="تأكيد المشاركة"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (currentOfferVersionId === null) return;
+            void run("confirm", () =>
+              apiFetch(`/api/v1/participations/${participation.id}/confirm`, {
+                method: "POST",
+                body: {
+                  roundId: confirmationRound.id,
+                  offerVersionId: currentOfferVersionId,
+                  quantity: participation.quantity,
+                  acceptedTerms: true,
+                  ...(isExternalTransfer ? { acknowledgeExternalRisk: true } : {}),
+                },
+              }),
+            );
+          }}
+        >
+          <h2 className="text-lg">تأكيد المشاركة</h2>
+          <p className="mt-1 text-sm text-muted">
+            جولة التأكيد مفتوحة حتى {new Date(confirmationRound.deadline).toLocaleString("ar-EG")}.
+            بتأكيدك، تثبّت كميتك ({participation.quantity} وحدة) على العرض الحالي بشروطه وسعره النهائي،
+            وتُشمل في الطلب الخارجي عند التنفيذ.
+          </p>
+          {newTotal !== null ? (
+            <p className="mt-2 text-base font-bold">الإجمالي المؤكد: {formatMoneyMinor(newTotal)}</p>
+          ) : null}
+          <label className="mt-3 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1 h-5 w-5 shrink-0 accent-primary"
+              checked={acceptedTerms}
+              onChange={(e) => setAcceptedTerms(e.target.checked)}
+              required
+            />
+            <span>قرأت العرض الحالي وأوافق على شروطه، وأؤكد الكمية أعلاه.</span>
+          </label>
+          {isExternalTransfer ? (
+            <label className="mt-2 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1 h-5 w-5 shrink-0 accent-primary"
+                checked={acknowledgeRisk}
+                onChange={(e) => setAcknowledgeRisk(e.target.checked)}
+                required
+              />
+              <span>أدرك أن التحويل الخارجي للمنظم غير محمي ولا تتحقق منه نتفق.</span>
+            </label>
+          ) : null}
+          <button
+            type="submit"
+            className="btn-primary mt-3 w-full"
+            disabled={busy !== null || !acceptedTerms || (isExternalTransfer && !acknowledgeRisk)}
+          >
+            {busy === "confirm" ? "جارٍ…" : "أكّد مشاركتي"}
+          </button>
+        </form>
       ) : null}
 
       {canChange ? (

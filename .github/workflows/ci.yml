@@ -102,6 +102,21 @@ jobs:
   # on the dedicated fixture-organizer-3/4 accounts. Each job
   # migrates + seeds its own disposable database. Do NOT merge the
   # jobs back into one without re-checking these budgets first.
+  # B02 adds TWO more jobs (e2e-c, e2e-d), each on its own disposable
+  # database. The four B02 specs need 22 group creations in total
+  # (confirmation 12 + payments 4 + PWA 4 + notifications 2) — more
+  # than the 20 a single database allows (4 fixture organizers x 5
+  # creations / 24h) — so one job cannot hold them all. Split:
+  # e2e-c runs confirmation + payments (16 groups; per organizer
+  # 4/4/4/4 after the payments spec moved off organizer-3/4, which
+  # the confirmation spec already spends 4 of 5 on); e2e-d runs PWA
+  # + notifications (6 groups; per organizer at most 2). The same
+  # budgets bind each job: at most 5 group creations per organizer
+  # per 24h and 10 invite attempts per IP per 10min on its database.
+  # Do NOT merge the jobs back into one without re-checking these
+  # budgets first. Both jobs run the B02 specs with the B02 Playwright
+  # config (playwright.b02.config.ts: 30s expect timeout, workers 1,
+  # localhost proxy bypass), NOT the default config.
   e2e-a:
     name: Playwright smoke A (desktop + mobile)
     runs-on: ubuntu-latest
@@ -199,6 +214,120 @@ jobs:
           path: |
             docs/reports/B00-screenshots/
             docs/reports/B01-screenshots/
+            test-results/
+          if-no-files-found: warn
+
+  e2e-c:
+    name: Playwright B02 commerce (confirmation + payments)
+    runs-on: ubuntu-latest
+    needs: [build]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nattafiq_test
+          POSTGRES_PASSWORD: nattafiq_test
+          POSTGRES_DB: nattafiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      MIGRATION_DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      # B02 e2e uses the dev-fixture header (x-dev-fixture) + seeded
+      # fixture users. Fixtures are dev/test-only and refuse production.
+      ALLOW_DEV_AUTH_FIXTURES: "true"
+      # Private external payments are exercised by the payments spec:
+      # the feature flag must be on AND a valid encryption key present
+      # (isExternalPaymentEnabled() fails closed without both). The key
+      # is a fresh test-only value generated per run below — never a
+      # committed or production key.
+      FEATURE_PRIVATE_EXTERNAL_PAYMENT: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Generate a fresh test-only payment-instructions key (never committed)
+        run: echo "PAYMENT_INSTRUCTIONS_KEY_V1=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" >> "$GITHUB_ENV"
+      - name: Migrate the disposable test database (healthz fails closed without it)
+        run: pnpm db:migrate
+      - name: Seed fixture users for the B02 e2e journeys
+        run: pnpm seed:test-fixtures
+      - run: pnpm exec playwright test --config playwright.b02.config.ts b02-confirmation.spec.ts b02-payments.spec.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-screenshots-c
+          path: |
+            docs/reports/B00-screenshots/
+            docs/reports/B01-screenshots/
+            docs/reports/B02-screenshots/
+            test-results/
+          if-no-files-found: warn
+
+  e2e-d:
+    name: Playwright B02 PWA + notifications
+    runs-on: ubuntu-latest
+    needs: [build]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nattafiq_test
+          POSTGRES_PASSWORD: nattafiq_test
+          POSTGRES_DB: nattafiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      MIGRATION_DATABASE_URL: postgres://nattafiq_test:nattafiq_test@localhost:5432/nattafiq_test
+      # B02 e2e uses the dev-fixture header (x-dev-fixture) + seeded
+      # fixture users. Fixtures are dev/test-only and refuse production.
+      ALLOW_DEV_AUTH_FIXTURES: "true"
+      # PWA: the service worker only registers in production builds or
+      # when this flag is set — the e2e-d PWA specs need it on the dev
+      # server, otherwise the SW tests fail loudly (workstream C finding).
+      NEXT_PUBLIC_PWA_DEV_SW: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Migrate the disposable test database (healthz fails closed without it)
+        run: pnpm db:migrate
+      - name: Seed fixture users for the B02 e2e journeys
+        run: pnpm seed:test-fixtures
+      - run: pnpm exec playwright test --config playwright.b02.config.ts b02-pwa.spec.ts b02-notifications.spec.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-screenshots-d
+          path: |
+            docs/reports/B00-screenshots/
+            docs/reports/B01-screenshots/
+            docs/reports/B02-screenshots/
             test-results/
           if-no-files-found: warn
 

@@ -74,6 +74,11 @@ export default function JoinForm({
         },
       });
       setDone(data);
+      // Contextual install moment (PWA, B02 workstream C): a successful
+      // join is a relevant place to offer installation. The prompt
+      // component decides whether anything shows (Android prompt / iOS
+      // guidance / silent) — nothing appears on page load.
+      window.dispatchEvent(new CustomEvent("nattafiq:request-install"));
       // Refresh the server-rendered progress/participant count so the
       // page shows the new reservation without a manual reload. The
       // success card above is local state and stays visible.

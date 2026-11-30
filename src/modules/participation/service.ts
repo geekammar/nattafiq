@@ -49,6 +49,11 @@ import { checkRateLimit, RATE_LIMITS } from "@/infra/rate-limit";
 import { decryptContact } from "@/infra/crypto/contacts";
 import { requireVerifiedActor, type Actor } from "@/infra/auth/adapter";
 import {
+  createNotificationInTx,
+  notifyGroupMembersInTx,
+} from "@/modules/notifications/service";
+import { groupDeepLink, reservationDeepLink } from "@/modules/notifications/index";
+import {
   assertGroupWritable,
   checkRevision,
   expireGroupIfDue,
@@ -210,6 +215,17 @@ async function maybeThresholdReached(
       eventName: "threshold_reached",
       dedupeKey: `threshold_reached:${group.id}`,
       safeProperties: { minUnits: group.min_units, reservedUnits: reservedAfter },
+    });
+    // Outbox (same transaction): the organizer and every reserved
+    // member get one MINIMUM_REACHED notification. Dedupe key is per
+    // user + group, so a replayed command notifies nobody twice.
+    await notifyGroupMembersInTx(client, {
+      groupId: group.id,
+      eventType: "MINIMUM_REACHED",
+      entityId: group.id,
+      deepLink: groupDeepLink(group.public_slug),
+      recipientStates: ["RESERVED", "CONFIRMED"],
+      includeOrganizer: true,
     });
   }
 }
@@ -603,6 +619,17 @@ export async function approveParticipation(
         safeProperties: { quantity: part.quantity },
       });
     }
+    // Outbox (same transaction): the approved member is notified once.
+    // Dedupe key is per user + participation, so a replayed approve
+    // notifies nobody twice.
+    await createNotificationInTx(client, {
+      userId: part.user_id,
+      eventType: "MEMBERSHIP_APPROVED",
+      entityId: part.id,
+      groupId,
+      participationId: part.id,
+      deepLink: groupDeepLink(group.public_slug),
+    });
     await writeAudit(client, {
       groupId,
       actorId,
@@ -938,6 +965,17 @@ export async function withdrawParticipation(
         WHERE id = $1`,
       [part.id, locked.now],
     );
+    // B02: withdrawing a CONFIRMED participation invalidates its live
+    // confirmation (history preserved, invalidated_at set) so the
+    // confirmed count drops with the withdrawal — a withdrawn member
+    // can never be executed from a stale confirmation.
+    if (part.state === "CONFIRMED") {
+      await client.query(
+        `UPDATE confirmations SET invalidated_at = $2
+          WHERE participation_id = $1 AND invalidated_at IS NULL`,
+        [part.id, locked.now],
+      );
+    }
     if (wasReserved) {
       await writeProductEvent(client, {
         groupId,
@@ -1047,6 +1085,15 @@ export async function promoteParticipation(
       reservedAfter,
       actorId,
     );
+    // Outbox (same transaction): the promoted member is notified once.
+    await createNotificationInTx(client, {
+      userId: part.user_id,
+      eventType: "WAITLIST_PROMOTED",
+      entityId: part.id,
+      groupId,
+      participationId: part.id,
+      deepLink: reservationDeepLink(part.id),
+    });
     await writeAudit(client, {
       groupId,
       actorId,

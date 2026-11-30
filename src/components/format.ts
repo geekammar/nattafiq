@@ -118,6 +118,56 @@ export function visibilityLabel(visibility: string): string {
   return visibility === "PRIVATE" ? "خاصة — بدعوة فقط" : "عامة — عبر الرابط";
 }
 
+/** B02 workstream B labels — payment + fulfillment. */
+export function paymentMethodLabel(method: string): string {
+  switch (method) {
+    case "BANK_TRANSFER":
+      return "تحويل بنكي";
+    case "WALLET_TRANSFER":
+      return "تحويل محفظة إلكترونية";
+    case "CASH_HANDOVER":
+      return "تسليم نقدي يدًا بيد";
+    default:
+      return method;
+  }
+}
+
+export function paymentReportKindLabel(kind: string): string {
+  return kind === "REFUND_REPORTED" ? "بلاغ استرداد" : "بلاغ دفع";
+}
+
+export function paymentReportStateLabel(state: string): string {
+  switch (state) {
+    case "REPORTED":
+      return "مُبلَّغ عنه — بانتظار إقرار المنظم";
+    case "ACKNOWLEDGED":
+      return "أقرّ به المنظم (ليس تحققًا بنكيًا)";
+    case "DISPUTED":
+      return "متنازَع عليه";
+    case "VOIDED":
+      return "ملغى";
+    default:
+      return state;
+  }
+}
+
+export function fulfillmentItemStateLabel(state: string): string {
+  switch (state) {
+    case "PENDING":
+      return "بانتظار التسليم";
+    case "REPORTED_DELIVERED":
+      return "أبلغ المنظم بالتسليم — بانتظار تأكيدك";
+    case "RECEIVED":
+      return "تم الاستلام";
+    case "ISSUE_OPEN":
+      return "مشكلة مفتوحة";
+    case "FAILED":
+      return "فشل التسليم";
+    default:
+      return state;
+  }
+}
+
 /** Savings are shown ONLY when a reference price is above the group price. */
 export function savingsMinor(
   referenceMinor: string | null | undefined,
