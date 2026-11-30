@@ -284,9 +284,13 @@ test.describe("B02 Journey A — public group: reserve, confirm, execute", () =>
     await expect(page.getByText(/محجوز:.*4 وحدة/)).toBeVisible();
     await fillStable(page, "#execute-reference", "SUP-A-1");
     await page.getByRole("button", { name: "تسجيل الطلب" }).click();
-    await expect(page.getByText("تم تسجيل الطلب")).toBeVisible({ timeout: 60000 });
+    // The substring "تم تسجيل الطلب" matches two elements right after
+    // execute (the transient success notice AND the persistent ORDERED
+    // status line) — a strict-mode flake in CI run #73. Assert the
+    // persistent status line directly; it also waits for execute to
+    // finish.
+    await expect(page.getByText(/تم تسجيل الطلب الخارجي في/)).toBeVisible({ timeout: 60000 });
     await waitHydrated(page);
-    await expect(page.getByText(/تم تسجيل الطلب الخارجي في/)).toBeVisible();
     // The reference is shown twice on this page (the confirmation
     // section's <dd> and the fulfillment order-summary paragraph, which
     // also carries it as "المرجع الخارجي: SUP-A-1"), so match exactly.
