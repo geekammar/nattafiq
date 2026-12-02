@@ -18,7 +18,8 @@ import { ApiClientError, apiFetch } from "./api";
 import OfferFields, { emptyOffer, type OfferFormValue } from "./offer-fields";
 import ShareButtons from "./share-buttons";
 import { ExternalTransferWarning } from "./ui";
-import { formatMoneyMinor, poundsToMinor } from "./format";
+import { formatDate, formatMoneyMinor, poundsToMinor } from "./format";
+import { deadlineError, parseDeadlineInput, DEADLINE_FORMAT_HINT } from "@/lib/deadline-input";
 import type { z } from "zod";
 import { groupDetailDtoSchema } from "@/shared/contracts";
 
@@ -30,12 +31,6 @@ interface CreateResponse {
 }
 
 const STEPS = ["التفاصيل", "العرض والمورد", "المراجعة والنشر"] as const;
-
-function toIso(local: string): string | null {
-  if (!local) return null;
-  const d = new Date(local);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
 
 export default function CreateWizard() {
   const [step, setStep] = useState(0);
@@ -52,18 +47,19 @@ export default function CreateWizard() {
   const [error, setError] = useState<string | null>(null);
   const [published, setPublished] = useState<GroupDetail | null>(null);
 
-  const minDeadline = useMemo(() => {
-    const d = new Date(Date.now() + 60 * 60 * 1000);
-    return d.toISOString().slice(0, 16);
-  }, []);
+  // Live parse of the typed deadline, so the wizard can show what will
+  // actually be saved (and the exact format error) before "التالي".
+  const parsedDeadline = useMemo(
+    () => (deadline.trim() === "" ? null : parseDeadlineInput(deadline)),
+    [deadline],
+  );
 
   function step1Valid(): string | null {
     if (!Number.isInteger(minUnits) || minUnits < 1) return "الحد الأدنى للوحدات يجب أن يكون 1 على الأقل.";
     const max = maxUnits.trim() === "" ? null : Number(maxUnits);
     if (max !== null && (!Number.isInteger(max) || max < minUnits)) return "الحد الأقصى يجب أن يكون أكبر من أو يساوي الحد الأدنى.";
-    const iso = toIso(deadline);
-    if (!iso) return "حدّد موعد انتهاء التجميع.";
-    if (new Date(iso).getTime() <= Date.now()) return "موعد الانتهاء يجب أن يكون في المستقبل.";
+    const deadlineProblem = deadlineError(deadline);
+    if (deadlineProblem) return deadlineProblem;
     if (visibility === "PUBLIC_LINK" && paymentPolicy !== "COD") return "المجموعات العامة: الدفع عند الاستلام فقط.";
     if (visibility === "PUBLIC_LINK" && fulfillmentPolicy !== "SUPPLIER")
       return "المجموعات العامة: التنفيذ عن طريق المورد.";
@@ -122,9 +118,16 @@ export default function CreateWizard() {
 
   async function publish() {
     setError(null);
+    // Defensive re-parse: publish is only reachable after step1Valid
+    // passed, but never send an unparsed deadline to the server.
+    const parsed = parseDeadlineInput(deadline);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
     setBusy(true);
     try {
-      const iso = toIso(deadline) as string;
+      const iso = parsed.iso;
       const max = maxUnits.trim() === "" ? undefined : Number(maxUnits);
       const body: Record<string, unknown> = {
         intent,
@@ -326,15 +329,36 @@ export default function CreateWizard() {
             <label className="label" htmlFor="w-deadline">
               موعد انتهاء التجميع *
             </label>
+            {/* Plain text input, not datetime-local: the live B01
+                acceptance found datetime-local does not accept directly
+                typed values on mobile (segment-by-segment pickers only).
+                Any of the formats in the hint is accepted; the parsed
+                value is shown below as it is typed. */}
             <input
               id="w-deadline"
+              data-testid="w-deadline"
               className="input"
-              type="datetime-local"
-              min={minDeadline}
+              type="text"
+              inputMode="text"
+              autoComplete="off"
+              dir="ltr"
+              placeholder={DEADLINE_FORMAT_HINT}
               value={deadline}
               onChange={(e) => setDeadline(e.target.value)}
               required
             />
+            <p className="mt-1 text-sm text-muted">
+              اكتب التاريخ والوقت — {DEADLINE_FORMAT_HINT} — أو اليوم فقط (مثال: 2026-12-05) فيُحفظ نهاية اليوم 23:59.
+            </p>
+            {parsedDeadline?.ok ? (
+              <p className="mt-1 text-sm font-bold text-success" role="status">
+                سيُحفظ كـ: {formatDate(parsedDeadline.iso)}
+              </p>
+            ) : deadline.trim() !== "" ? (
+              <p className="mt-1 text-sm font-bold text-danger">
+                {parsedDeadline?.error ?? ""}
+              </p>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -379,7 +403,7 @@ export default function CreateWizard() {
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted">ينتهي التجميع</dt>
-              <dd>{deadline.replace("T", " ")}</dd>
+              <dd>{parsedDeadline?.ok ? formatDate(parsedDeadline.iso) : deadline}</dd>
             </div>
             {offer.supplierName.trim() !== "" ? (
               <div className="flex justify-between gap-4">

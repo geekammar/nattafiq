@@ -197,10 +197,28 @@ export const rejectParticipationSchema = z
   })
   .strict();
 
+/**
+ * Quantity amendment (B02 integrated repair, ADR-004) — SUPERSEDES the
+ * old B01 "quantity change clears acceptance" rule.
+ *
+ * A quantity change is a single explicit amendment step: the
+ * participant accepts the amended quantity AND the server-recalculated
+ * total on the CURRENT offer version. The server requires both:
+ *  - `offerVersionId` must equal the group's current offer version
+ *    (a changed offer is STALE_OFFER, never silently accepted), and
+ *  - `amendmentConsent: true` — explicit consent to the amended
+ *    quantity and total. Without it the amendment is refused.
+ * With consent, a RESERVED participation keeps its acceptance on the
+ * current offer at the new quantity, and its units keep counting in
+ * group progress. INTERESTED / WAITLISTED quantities never become
+ * reservations implicitly; an unaccepted offer is never restored
+ * without this consent.
+ */
 export const quantityPatchSchema = z
   .object({
     quantity: z.number().int().positive().max(1000),
     offerVersionId: uuidSchema,
+    amendmentConsent: z.literal(true),
   })
   .strict();
 
@@ -686,6 +704,59 @@ export const participationDtoSchema = z
     updatedAt: isoDateSchema,
   })
   .strict();
+
+/* --------------------------- B02 repair: role-scoped group views -------
+ * One shared access module (src/modules/groups/access.ts) decides which
+ * view an actor gets for a group; the page /g/[slug] and
+ * GET /api/v1/groups/:id both serve these DTOs. No payment instructions,
+ * member identities, or private contact appear in ANY of them — payment
+ * instructions live only behind their own authorized endpoint. */
+
+/** Minimal shape served to a pending applicant — only their own status.
+ *  No title, no offer, no member data, no payment instructions. */
+export const minimalGroupDetailSchema = z
+  .object({
+    id: uuidSchema,
+    slug: z.string(),
+    lifecycle: z.string(),
+    moderation: z.string(),
+    myParticipationState: z.string().nullable(),
+  })
+  .strict();
+
+/** Authorized detail for the owner / an approved member: the full group
+ *  detail plus the viewer's role and their OWN participation (null when
+ *  they hold none — e.g. the owner). `role` is what makes the owner and
+ *  member projections distinct; the page renders owner extras (organizer
+ *  dashboard link) only for OWNER. */
+export const authorizedGroupDetailDtoSchema = groupDetailDtoSchema
+  .extend({
+    role: z.enum(["OWNER", "PARTICIPANT"]),
+    myParticipation: participationDtoSchema.nullable(),
+  })
+  .strict();
+
+/** Public projection, as served on /g/[slug] and GET /api/v1/groups/:id
+ *  to a viewer who is not the owner / an approved member: the public
+ *  DTO plus the viewer's OWN participation when signed in (null for
+ *  guests and for viewers with no reservation). */
+export const publicGroupViewDtoSchema = publicGroupDtoSchema
+  .extend({
+    myParticipation: participationDtoSchema.nullable(),
+  })
+  .strict();
+
+/** Any role-scoped group view GET /api/v1/groups/:id may return. */
+export const groupViewDtoSchema = z.union([
+  publicGroupViewDtoSchema,
+  authorizedGroupDetailDtoSchema,
+  minimalGroupDetailSchema,
+]);
+
+export type MinimalGroupDetail = z.infer<typeof minimalGroupDetailSchema>;
+export type AuthorizedGroupDetailDto = z.infer<typeof authorizedGroupDetailDtoSchema>;
+export type PublicGroupViewDto = z.infer<typeof publicGroupViewDtoSchema>;
+export type GroupViewDto = z.infer<typeof groupViewDtoSchema>;
 
 /** One row of the participant's own reservation list (/my-reservations).
  *  Carries the group's current offer version id alongside the accepted

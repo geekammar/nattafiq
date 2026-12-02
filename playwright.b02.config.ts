@@ -35,9 +35,13 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./tests/e2e",
-  // All B02 specs (confirmation, payments, notifications, PWA).
-  // Run one alone with a CLI filter, e.g. `... b02-notifications`.
-  testMatch: "**/b02-*.spec.ts",
+  // All B02 specs (confirmation, payments, notifications, PWA) plus
+  // the B02-repair specs (b02r-*): the repair specs are part of the
+  // same family and share this config's 30s expect timeout, single
+  // worker, and localhost proxy bypass. CI passes explicit file lists,
+  // so widening the match changes no existing job's file set; a bare
+  // local run of this config now includes the b02r specs too.
+  testMatch: "**/b02*.spec.ts",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

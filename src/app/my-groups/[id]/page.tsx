@@ -20,7 +20,7 @@ import {
 } from "@/modules/payment/service";
 import { listFulfillmentItemsForGroup } from "@/modules/fulfillment/service";
 import ShareButtons from "@/components/share-buttons";
-import { CancelGroupForm, ConfirmationSection, InvitationCreator, InvitationList, NewOfferForm, ParticipantRowActions } from "@/components/organizer-actions";
+import { CancelGroupForm, ConfirmationSection, InvitationSection, NewOfferForm, ParticipantRowActions } from "@/components/organizer-actions";
 import { PaymentInstructionsForm, PaymentReportList } from "@/components/payment-actions";
 import { getPaymentInstructionsMeta } from "@/modules/payment/service";
 import { OrganizerItemRow, StartFulfillmentButton } from "@/components/fulfillment-actions";
@@ -354,8 +354,7 @@ export default async function OrganizerDashboardPage({ params }: { params: Promi
           order={executionOrder}
         />
         <NewOfferForm groupId={group.id} groupRevision={group.revision} requireAcceptanceSource={group.visibility === "PUBLIC_LINK"} />
-        {group.visibility === "PRIVATE" ? <InvitationCreator groupId={group.id} /> : null}
-        {group.visibility === "PRIVATE" ? <InvitationList groupId={group.id} /> : null}
+        {group.visibility === "PRIVATE" ? <InvitationSection groupId={group.id} slug={group.slug} /> : null}
         {group.lifecycle === "DRAFT" || group.lifecycle === "COLLECTING" ? (
           <CancelGroupForm groupId={group.id} groupRevision={group.revision} />
         ) : null}

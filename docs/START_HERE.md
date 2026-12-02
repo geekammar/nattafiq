@@ -1,9 +1,9 @@
 # Nattafiq — START HERE
 
-> **الحالة الحالية: B02 — تنفيذ النطاق المتبقي من MVP مكتمل محليًا (تأكيد نهائي + تنفيذ، مدفوعات خارجية + وفاء، PWA أولًا، إشعارات + وحدة تحكم المؤسس) على الفرع `b02/complete-mvp`، مبني على `main` المدموج `7e87c3e` (PR #2 دُمج 2026-11-30 ~00:22 EET). مسودة PR لـB02 تُفتح من المنسق؛ لا دمج ذاتي، لا نشر إنتاجي. سير النشر المحكوم: `docs/DEPLOYMENT.md`. الـpreview الحي ما زال على `d56b689` (B01) — مرشح B02 لم يُنشر بعد؛ حد Vercel متوقع انتهاؤه ~16:51 EET 2026-11-30.**
+> **الحالة الحالية: B02 — منشور على staging (deployment `19db2a0`، جاهز 2026-11-30 ~19:48 EET؛ migrations 0004/0005 مطبَّقة على Neon staging 2026-11-30 ~19:51 EET). القبول الحي لـB01 على هذا النشر اكتمل PARTIAL في 2026-12-01 ~00:07 EET (4 عيوب، منها عيب رئيسي: عضو معتمَد في مجموعة خاصة لا يفتح صفحة المجموعة). الإصلاح المتكامل للعيوب الأربعة + إصلاحات قابلية الاستخدام + شريحة المصادقة بلا احتكاك مُصرَّح به من المؤسس (2026-12-02 ~00:26 EET) ويُنفَّذ على الفرع `b02/complete-mvp` (مسودة PR #3) عبر فروع `b02r/*` المدمجة في `b02r/integrator`؛ لا دمج ذاتي، لا نشر إنتاجي. سير النشر المحكوم: `docs/DEPLOYMENT.md`.**
 > آخر SHA على `main`: `7e87c3e1236dc1d887fb4419d8c15ae3969547b2`
 > (دمج PR #2؛ لم يُنشأ أي نشر إنتاجي من الدمج — الـIgnored Build Step يمنع بناء الإنتاج).
-> التقارير: `docs/reports/B00-foundation.md` (الأساس) و`docs/reports/B00-completion.md` (الإكمال التشغيلي) و`docs/reports/B01-implementation.md` (تقرير B01 النهائي، مكتمل 2026-11-29) و`docs/reports/B01-repair-report.md` (تقرير إصلاح B01 — الحكم PARTIAL: القبول الحي معلّق على النشر).
+> التقارير: `docs/reports/B00-foundation.md` (الأساس) و`docs/reports/B00-completion.md` (الإكمال التشغيلي) و`docs/reports/B01-implementation.md` (تقرير B01 النهائي، مكتمل 2026-11-29) و`docs/reports/B01-repair-report.md` (تقرير إصلاح B01 — الحكم PARTIAL: 4 عيوب؛ انظر قسم الإصلاح المتكامل أدناه).
 
 ## ما هذا؟
 
@@ -27,12 +27,12 @@
 
 - التقريران: `docs/reports/B00-foundation.md` و`docs/reports/B00-completion.md`
 - لقطات الشاشة: `docs/reports/B00-screenshots/` (B01 في `docs/reports/B01-screenshots/`)
-- الصحة (staging): `GET https://nattafiq-git-batch01-core-product-ammar-and-asia.vercel.app/api/v1/healthz`
-  → `{"status":"ok","buildSha":"d56b6892e2173967212eb301d5e41d83b9733548","db":"connected"}` (HTTP 200، متحقق 2026-11-29 16:57 EET) — الـpreview القانوني لـB01 عند commit `d56b689` (B01 كامل؛ الفرق عن head الـPR `9f84312` ملفات غير تشغيلية فقط).
-  (رابط staging القديم من B00: `https://nattafiq-git-batch00-foundation-ammar-and-asia.vercel.app`.)
-- GitHub: https://github.com/geekammar/nattafiq — PR #1 **مدموج** في `main` (`00a1441`)؛ PR #2 **مدموج** في `main` (`7e87c3e`، 2026-11-30 ~00:22 EET)؛ فرع B02: `b02/complete-mvp` (محلي — مسودة PR تُفتح من المنسق)؛ CI على PR #2 أخضر على head `31a099f` (تشغيل #70، 3m52s، متحقق 2026-11-29 ~23:30 EET)؛ فحص Vercel وحده "Canceled by Ignored Build Step" (بوابة `[deploy]` مثبَتة) — ليس فشل كود.
-- Vercel staging (canonical): Preview لكل فرع تحت `ammar-and-asia`؛ الإنتاج معطّل عبر Ignored Build Step (يُتحقق: لا نشر إنتاجي من دمج PR #1 أو PR #2). سير النشر المحكوم (`docs/DEPLOYMENT.md`): يبني فقط commit موسوم `[deploy]`؛ الـpreview الحي على `d56b689` (B01؛ انظر الصحة أعلاه) — مرشح B02 بلا deployment حتى انتهاء حد Vercel.
-- Neon staging: مشروع منفصل "Nattafiq Staging" (لا يُستخدم إنتاج `neondb` أبدًا للاختبار). سجل الـmigrations يحمل 5 صفوف (0001/0002/0003 — `0003` طُبّقت عبر `staging-migrate.yml` تشغيل #6 `46276732385` في 2026-11-29 ~17:13 EET؛ 0004 إشعارات + اشتراكات push و0005 أعمدة أسباب النزاع/الحل وتفاصيل المشكلة — أُضيفتا في B02 ولم تُطبَّقا على staging بعد). دور التشغيل `nattafiq_app` بلا DDL (CREATE على public/drizzle = false، DML على الجداول = true — مُتحقق 2026-11-29).
+- الصحة (staging): `GET https://nattafiq-pq659tmxd-ammar-and-asia.vercel.app/api/v1/healthz`
+  → `{"status":"ok","buildSha":"19db2a0","db":"connected"}` (HTTP 200، متحقق 2026-11-30 ~19:48 EET) — الـpreview القانوني لـB02 عند commit `19db2a0`.
+  (رابط staging القديم من B01: `https://nattafiq-git-batch01-core-product-ammar-and-asia.vercel.app` عند commit `d56b689`.)
+- GitHub: https://github.com/geekammar/nattafiq — PR #1 **مدموج** في `main` (`00a1441`)؛ PR #2 **مدموج** في `main` (`7e87c3e`، 2026-11-30 ~00:22 EET)؛ فرع B02: `b02/complete-mvp`؛ مسودة PR #3 مفتوحة (https://github.com/geekammar/nattafiq/pull/3) — CI أخضر 9/9 على head `daa6068` (تشغيل #74)؛ نشر staging من commit `[deploy]` ‏`19db2a0` جاهز 2026-11-30 ~19:48 EET (انظر الصحة أدناه)؛ فحص Vercel وحده "Canceled by Ignored Build Step" (بوابة `[deploy]` مثبَتة) — ليس فشل كود.
+- Vercel staging (canonical): Preview لكل فرع تحت `ammar-and-asia`؛ الإنتاج معطّل عبر Ignored Build Step (يُتحقق: لا نشر إنتاجي من دمج PR #1 أو PR #2). سير النشر المحكوم (`docs/DEPLOYMENT.md`): يبني فقط commit موسوم `[deploy]`؛ الـpreview الحي على `19db2a0` (B02؛ انظر الصحة أعلاه) — حد Vercel انتهى ونشر B02 نجح 2026-11-30 ~19:48 EET.
+- Neon staging: مشروع منفصل "Nattafiq Staging" (لا يُستخدم إنتاج `neondb` أبدًا للاختبار). سجل الـmigrations يحمل 5 صفوف (0001–0005 — 0004 إشعارات + اشتراكات push و0005 أعمدة أسباب النزاع/الحل وتفاصيل المشكلة طُبّقتا على staging 2026-11-30 ~19:51 EET؛ السجل 5 صفوف مطابقة للهاشات). دور التشغيل `nattafiq_app` بلا DDL (CREATE على public/drizzle = false، DML على الجداول = true — مُتحقق 2026-11-29).
 
 ## العمل الحالي (B02)
 
@@ -58,10 +58,9 @@
   والاشتراك وإلغاؤه وتنظيف النقاط المنتهية منفَّذة ومختبَرة. التذكير
   بالمواعيد النهائية داخل التطبيق فقط (لا cron على خطة Hobby). انظر
   `docs/b02-notifications-web-push.md`.
-- مفتاح `PAYMENT_INSTRUCTIONS_KEY_V1` غير موجود على Vercel بعد — وضع
-  الدفع الخارجي الخاص يفشل مغلقًا على staging حتى يُنشأ (Secret /
-  Preview، 44 حرف base64 من 32 بايت عشوائي) ويُسجَّل بالاسم فقط في سجل
-  متغيرات Drive. `CONTACT_ENCRYPTION_KEY_V1` موجود (Preview، أُنشئ
+- مفتاح `PAYMENT_INSTRUCTIONS_KEY_V1` أُنشئ على Vercel 2026-11-30 ~13:43 EET
+  (Secret / Preview، 44 حرف base64 من 32 بايت عشوائي) وسُجّل بالاسم فقط في
+  سجل متغيرات Drive. `CONTACT_ENCRYPTION_KEY_V1` موجود (Preview، أُنشئ
   2026-11-29 ~21:59 EET) ولم يُتحقق حيًا بعد إلا محليًا.
 - المصادقة: Clerk حقيقي على staging (نسخة تطوير مجانية) — Google + كود
   إيميل + باسورد؛ SMS مقفول. انظر `docs/ADR-002-auth-clerk.md`.
@@ -69,6 +68,58 @@
   إلى ClerkProvider، و`NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in` و
   `NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up` ضُبطا على Vercel (Preview)
   في 2026-11-29 16:03 EET.
+
+## الإصلاح المتكامل لـB02 (عيوب القبول الحي الأربعة + قابلية الاستخدام + مصادقة بلا احتكاك)
+
+- التفويض: قرار مراجعة المؤسس 2026-12-02 ~00:26 EET ("أصلح العيوب أولًا") —
+  إصلاح العيوب الأربعة على فرع B02 الحالي (`batch02/complete-mvp`، مسودة
+  PR #3)، دون إعادة بناء B01/B02؛ PR #4 يبقى تقريرًا فقط. لا عمل B03 عام
+  قبل مراجعة تقرير الإصلاح المتكامل.
+- العيب 1 — تعديل الكمية: تعديل صريح بخطوة واحدة مع موافقة + نسخة العرض
+  الحالية (`PATCH /api/v1/participations/:id/quantity` يتطلب
+  `offerVersionId` + `amendmentConsent`)، إعادة حساب المال خادميًا،
+  قفل المجموعة + idempotency، COLLECTING فقط، وإبطال التأكيد عند تغيّر
+  العرض؛ القرار موثَّق في `docs/ADR-004-quantity-amendment.md` (يلغي سلوك
+  مسح القبول القديم + اختباراته). لا migration (سجل `audit_events` موجود).
+- العيب 2 — حداثة الصفحة عبر التبويبات: قناة `BroadcastChannel`
+  (`nattafiq-invalidate`) + حدث نافذة `nattafiq:invalidate` + إعادة تحقق
+  عند التركيز/الظهور/الاتصال + polling تكيفي 15ث→120ث (`src/shared/freshness.ts`
+  + `src/components/freshness.tsx`)؛ `<FreshnessSync>` مثبَّت في كل فروع
+  صفحة `/g/[slug]`، وقائمة الدعوات تشترك في نفس الإشارة (الموجّه يمرّر
+  `slug` عبر `InvitationSection`).
+- العيب 3 — مزامنة قائمة الدعوات: `InvitationSection` يملك عدّاد `refreshKey`؛
+  `refresh()` خلفية بلا وميض تحميل، تُبقي القائمة القديمة + لافتة "قد تكون
+  قديمة" عند الفشل.
+- العيب 4 (رئيسي) — مسار مجموعة واعٍ بالعضوية: نقطة قرار واحدة
+  (`src/modules/groups/access.ts`) + DTOs حسب الدور
+  (`minimalGroupDetailSchema` / `authorizedGroupDetailDtoSchema` /
+  `publicGroupViewDtoSchema` / `groupViewDtoSchema` في `src/shared/contracts.ts`)؛
+  صفحة `/g/[slug]` أُعيدت كتابتها (عرض عام + عرض مصرَّح + بطاقة "حجزك الحالي"
+  عند كل تحميل + حالة مغلقة/ملغاة بدل رابط ميت + 404 محايد)؛
+  `GET /api/v1/groups/:id` يعيد الآن العرض حسب الدور — الضيف على مجموعة
+  عامة منشورة يأخذ الإسقاط العام بدل 401، والمجموعات الملغاة تُظهر العنوان
+  + الحالة بدل 404 (مقصود، بقرار المؤسس/المنسق — انظر `docs/CONTRADICTIONS.md`
+  C18؛ `getGroupDetail` المستعمل في لوحة المنظم وصفحات الحجز يحافظ على
+  دلالاته التاريخية). لا migration.
+- قابلية الاستخدام: إدخال موعد نهائي مكتوب (`src/lib/deadline-input.ts`)،
+  `/dashboard` يعيد توجيهًا حسب الدور (ضيف→`/sign-in?redirect_url=%2Fdashboard`،
+  مسؤول→`/admin/console`، منظم→`/my-groups`، مشارك→`/my-reservations`)،
+  ومنع تكرار بلاغات إساءة الاستخدام (مفتاح idempotency مستقر + قاعدة خادم
+  24 ساعة لنفس المجموعة+السبب+التفاصيل).
+- المصادقة بلا احتكاك (§6): نُفّذت الشريحة المركّزة فقط (القرار A) — اختيار
+  الكمية + معاينة التكلفة للضيف في `join-form.tsx` + حفظ نية الانضمام
+  (sessionStorage، 24 ساعة، لمرة واحدة، `src/lib/join-intent.ts`) والعودة
+  للمجموعة بنفس الكمية ونسخة العرض؛ **حكم الجدوى (§6): المعاينة بالإجمالي
+  الدقيق والتحقق من OTP عبر Clerk كطريقة دخول يبقيان لـB03** (انظر ملف القرار
+  `~/workspace/nattafiq-frictionless-auth-decision.md` §6). لا تغيير endpoints،
+  لا migration.
+- لا migration جديدة في هذا الإصلاح: سجل drizzle يبقى 5 صفوف (0001–0005)؛
+  staging لا يحتاج migration جديدة.
+- CI: مهمة جديدة `e2e-e` على قاعدة منفصلة للمواصفات الثلاث المتبقية
+  (`b02r-quantity-amendment` + `b02r-usability` + `b02r-frictionless-auth`؛
+  `b02r-freshness` بقيت في `e2e-b`)، و`playwright.b02.config.ts` وُسّع
+  `testMatch` إلى `**/b02*.spec.ts` ليشمل `b02r-*`. ميزانيات حد الإنشاء
+  (5/24س لكل منظم) أُعيد فحصها في تعليق رأس `ci.yml` — لا تخفيف لأي حد إنتاجي.
 
 ## PWA (B02 workstream C — أساس PWA)
 
@@ -91,22 +142,22 @@
 
 ## الخطوة التالية
 
-**B02 مكتمل محليًا** — التنفيذ + الاختبارات الآلية كلها خضراء على الفرع
-`b02/complete-mvp` (انظر الأوامر السريعة أدناه). الخطوات التالية من المنسق:
-فتح مسودة PR، تحقق CI، نشر staging عبر `[deploy]` بعد انتهاء حد Vercel،
-تطبيق migrations 0004/0005 على staging، إنشاء
-`PAYMENT_INSTRUCTIONS_KEY_V1`، تكرار قبول B01 الحي + قبول B02 الحي، ثم
-تقرير B02 النهائي بالعربية (Drive + نسخة GitHub). بعدها مباشرة قرار
-المراجعة من المؤسس على B02؛ B03 وإصدار الإنتاج يحتاجان قرار مراجعة
-منفصلًا. لا دمج ذاتي، لا نشر إنتاجي، لا اشتراك مدفوع دون موافقة.
+**الإصلاح المتكامل قيد الدمج والتحقق المحلي** على `b02r/integrator`
+(فروع `b02r/*` الستة مدمجة؛ التحقق الكامل محليًا أولًا). الخطوات التالية
+من المنسق: رفع الشجرة المدمجة إلى مسودة PR #3، تحقق CI (بما فيه مهمة
+`e2e-e` الجديدة)، نشر staging واحد محكوم عبر `[deploy]`، ثم تكرار
+سيناريوهات B01 الأربعة + رحلات B02 (A/B/C) حيًا، ثم تقرير إصلاح موحَّد
+بالعربية. بعدها مباشرة قرار المراجعة من المؤسس على الإصلاح؛ B03 (بما فيه
+باقي §6: الإجمالي الدقيق + OTP عبر Clerk) يحتاج قرار مراجعة منفصلًا.
+لا دمج ذاتي، لا نشر إنتاجي، لا اشتراك مدفوع دون موافقة.
 
 ## المعوّقات المتبقية
 
 | المعوّق | التفصيل |
 |---|---|
-| `staging-migrate` | migration `0003` طُبّقت بنجاح (تشغيل #6 `46276732385`، 2026-11-29 ~17:13 EET، 12 ثانية) بعد فشلين بإصلاحَي صلاحيات للمهاجر (ملكية الجداول الـ20، ثم sequence سجل drizzle) — التفاصيل في تقرير B01 §5. السجل الآن 5 صفوف محليًا (0004/0005 بانتظار التطبيق على staging). لا بيانات مُسّت. |
-| حد Vercel | خطة Hobby حدّت deployments (أكثر من 100 في اليوم)؛ مرشح B02 بلا deployment حتى انتهاء الحد ("retry in 24 hours"، كود `api-deployments-young-hobby-team`، أول ظهور ~16:51 EET 2026-11-29، متوقع الانتهاء ~16:51 EET 2026-11-30)؛ الـpreview القانوني حي على `d56b689` (B01 كامل). ليس فشل كود. سير النشر المحكوم + مسار التعافي: `docs/DEPLOYMENT.md` §5–§6. |
-| `PAYMENT_INSTRUCTIONS_KEY_V1` | غير موجود على Vercel — الدفع الخارجي الخاص يفشل مغلقًا على staging حتى يُنشأ (Secret / Preview). التنفيذ والاختبارات المحلية تستعمل مفتاح اختبار عبر env فقط. |
+| `staging-migrate` | migration `0003` طُبّقت بنجاح (تشغيل #6 `46276732385`، 2026-11-29 ~17:13 EET، 12 ثانية) بعد فشلين بإصلاحَي صلاحيات للمهاجر (ملكية الجداول الـ20، ثم sequence سجل drizzle) — التفاصيل في تقرير B01 §5. السجل الآن 5 صفوف (0004/0005 طُبّقتا على staging 2026-11-30 ~19:51 EET). لا بيانات مُسّت. |
+| حد Vercel | خطة Hobby حدّت deployments (أكثر من 100 في اليوم)؛ الحد انتهى ونشر B02 (`19db2a0`) نجح 2026-11-30 ~19:48 EET (أول ظهور للحد ~16:51 EET 2026-11-29). سير النشر المحكوم + مسار التعافي: `docs/DEPLOYMENT.md` §5–§6. |
+| `PAYMENT_INSTRUCTIONS_KEY_V1` | أُنشئ على Vercel 2026-11-30 ~13:43 EET (Secret / Preview). |
 | Web Push | التسليم معلَّق (PENDING): لا مفاتيح VAPID، لا مرسِل، لا معالج `push` في الـSW، ولا خدمة push يصل إليها الـsandbox. خطوات فتحه في `docs/b02-notifications-web-push.md`. |
 | Clerk للإنتاج | نسخة الإنتاج + خطة Pro (‏$25/شهر) اللازمة لـMFA الإداري قرار مؤسس لم يُتخذ بعد؛ نسخة التطوير الحالية لا تصلح للإنتاج. الدخول الإداري الإيجابي الحي غير مختبَر (يحتاج مسؤولًا مفعّلًا MFA). |
 | Vercel MCP | وصول الـconnector لنطاق الفريق `ammar-and-asia` ما زال 403؛ الإعدادات تُدار عبر متصفح Vercel (مسجَّل الدخول). لا يؤثر على التشغيل. |

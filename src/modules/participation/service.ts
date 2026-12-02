@@ -358,13 +358,14 @@ export async function joinGroup(
         part = existing;
       } else {
         // Quantity change on an active participation, with the same
-        // per-state rules as updateQuantity:
+        // per-state rules as updateQuantity (ADR-004):
         //  - INTERESTED: store the quantity, no capacity check.
         //  - RESERVED: whole-quantity re-check (else CAPACITY_FULL, or
-        //    WAITLISTED when waitlistIfFull was requested); a changed
-        //    quantity clears the acceptance — no silent re-confirmation,
-        //    the participant must re-accept via accept-offer. State
-        //    stays RESERVED (see acceptOffer).
+        //    WAITLISTED when waitlistIfFull was requested); the join
+        //    body carries acceptedTerms: true — explicit consent to the
+        //    amended quantity and total on the current offer — so the
+        //    acceptance is PRESERVED (renewed) at the new quantity.
+        //    State stays RESERVED (see acceptOffer).
         //  - WAITLISTED: store the quantity, stay waitlisted; the
         //    waitlisted_at timestamp (FIFO position) is kept.
         if (existing.state === "INTERESTED") {
@@ -386,12 +387,16 @@ export async function joinGroup(
             body.waitlistIfFull ?? false,
           );
           if (outcome === "RESERVED") {
+            // ADR-004: the join carries acceptedTerms: true — explicit
+            // consent to the amended quantity and total on the current
+            // offer — so the acceptance is preserved (renewed) at the
+            // new quantity instead of being cleared.
             await client.query(
               `UPDATE participations
-                  SET quantity = $2, accepted_offer_version_id = NULL, accepted_at = NULL,
-                      updated_at = $3
+                  SET quantity = $2, accepted_offer_version_id = $3, accepted_at = $4,
+                      updated_at = $4
                 WHERE id = $1`,
-              [existing.id, body.quantity, locked.now],
+              [existing.id, body.quantity, group.current_offer_version_id, locked.now],
             );
           } else if (outcome === "WAITLISTED") {
             await client.query(
@@ -712,6 +717,30 @@ export async function rejectParticipation(
 
 /* ------------------------------------------------- quantity / accept */
 
+/**
+ * Quantity amendment (B02 integrated repair, ADR-004) — SUPERSEDES the
+ * old B01 rule that a quantity change silently cleared acceptance.
+ *
+ * Single explicit step: the participant consents to the amended
+ * quantity AND the server-recalculated total on the CURRENT offer
+ * version (offerVersionId + amendmentConsent: true, both enforced
+ * here and by the route schema — never UI-only). With consent, a
+ * RESERVED participation keeps (renews) its acceptance on the current
+ * offer at the new quantity, and its units keep counting in group
+ * progress via reservedUnits(). Money is recalculated server-side.
+ *
+ *  - INTERESTED / WAITLISTED: quantity is stored, state and FIFO
+ *    position are kept; they never become reservations implicitly.
+ *  - An unaccepted offer is never restored without this consent.
+ *  - A failed amendment changes nothing: every validation runs
+ *    before any UPDATE, inside the group-locked transaction.
+ *  - CONFIRMED participations live in CONFIRMING groups, so the
+ *    COLLECTING-only rule rejects them in the normal flow; if a live
+ *    final confirmation exists anyway (inconsistent state), it is
+ *    invalidated here and the participation demotes to RESERVED —
+ *    an obsolete final confirmation is never preserved after a
+ *    quantity or agreement change.
+ */
 export async function updateQuantity(
   actor: Actor,
   participationId: string,
@@ -746,6 +775,14 @@ export async function updateQuantity(
     if (body.offerVersionId !== group.current_offer_version_id) {
       throw new ApiError("STALE_OFFER", "The offer has changed — refresh and retry");
     }
+    // Explicit amendment consent is a server-side requirement, not a
+    // UI checkbox: the route schema enforces amendmentConsent: true,
+    // and this check fails closed for any direct caller that omits it.
+    if (
+      (body as { amendmentConsent?: unknown }).amendmentConsent !== true
+    ) {
+      throw new ApiError("VALIDATION", "Amendment consent is required");
+    }
     if (part.quantity === body.quantity) {
       await recordIdempotency(client, {
         actorId,
@@ -757,13 +794,39 @@ export async function updateQuantity(
       });
       return buildParticipationDto(client, part);
     }
-    if (part.state === "INTERESTED") {
-      // Store the quantity; no capacity is consumed.
+    const { offer } = await fetchCurrentOffer(client, group);
+    if (!offer) throw new ApiError("STALE_OFFER", "The offer has changed — refresh and retry");
+    // Defensive invariant: never preserve an obsolete final
+    // confirmation after a quantity change. History is preserved —
+    // confirmations are stamped invalidated_at, never deleted.
+    const liveConfirmation = await client.query<{ id: string }>(
+      `SELECT id FROM confirmations WHERE participation_id = $1 AND invalidated_at IS NULL`,
+      [part.id],
+    );
+    const hadLiveConfirmation = liveConfirmation.rows.length > 0;
+    if (hadLiveConfirmation) {
+      await client.query(
+        `UPDATE confirmations SET invalidated_at = $2
+          WHERE participation_id = $1 AND invalidated_at IS NULL`,
+        [part.id, locked.now],
+      );
+    }
+    // A CONFIRMED participation in a COLLECTING group is inconsistent
+    // (reopen / round expiry demote CONFIRMED → RESERVED); after the
+    // invalidation above it amends as RESERVED.
+    const effectiveState = part.state === "CONFIRMED" ? "RESERVED" : part.state;
+    const acceptedOfferBefore = part.accepted_offer_version_id
+      ? await fetchOfferRow(client, part.accepted_offer_version_id)
+      : null;
+    const totalBefore = totalFor(acceptedOfferBefore ?? offer, part.quantity);
+    if (effectiveState === "INTERESTED") {
+      // Store the quantity; no capacity is consumed and no acceptance
+      // is created — interest never becomes a reservation implicitly.
       await client.query(
         `UPDATE participations SET quantity = $2, updated_at = $3 WHERE id = $1`,
         [part.id, body.quantity, locked.now],
       );
-    } else if (part.state === "RESERVED") {
+    } else if (effectiveState === "RESERVED") {
       const reservedBefore = await reservedUnits(client, groupId, group.current_offer_version_id);
       const ownExisting =
         part.accepted_offer_version_id === group.current_offer_version_id ? part.quantity : 0;
@@ -777,17 +840,31 @@ export async function updateQuantity(
       if (decision === "CAPACITY_FULL") {
         throw new ApiError("CAPACITY_FULL", "Not enough capacity for the requested quantity");
       }
-      // The quantity changed after acceptance: clear the acceptance —
-      // no silent re-confirmation. The participant must re-accept via
-      // accept-offer. State stays RESERVED (see acceptOffer).
+      // Amendment with explicit consent on the current FINAL offer:
+      // the acceptance is PRESERVED (renewed) at the amended
+      // quantity — the participant consented to the new quantity and
+      // the server-recalculated total. A non-FINAL offer has no
+      // acceptance to preserve, so the stored acceptance is kept
+      // exactly as it was.
+      const acceptsNow = offer.pricing_kind === "FINAL";
       await client.query(
         `UPDATE participations
-            SET quantity = $2, accepted_offer_version_id = NULL, accepted_at = NULL, updated_at = $3
+            SET state = 'RESERVED', quantity = $2,
+                accepted_offer_version_id = $3, accepted_at = $4, updated_at = $5
           WHERE id = $1`,
-        [part.id, body.quantity, locked.now],
+        [
+          part.id,
+          body.quantity,
+          acceptsNow ? group.current_offer_version_id : part.accepted_offer_version_id,
+          acceptsNow ? locked.now : part.accepted_at,
+          locked.now,
+        ],
       );
-    } else if (part.state === "WAITLISTED") {
+      const reservedAfter = await reservedUnits(client, groupId, group.current_offer_version_id);
+      await maybeThresholdReached(client, group, reservedBefore, reservedAfter, actorId);
+    } else if (effectiveState === "WAITLISTED") {
       // Store the quantity; stay waitlisted (FIFO position is kept).
+      // A waitlisted quantity never becomes a reservation implicitly.
       await client.query(
         `UPDATE participations SET quantity = $2, updated_at = $3 WHERE id = $1`,
         [part.id, body.quantity, locked.now],
@@ -795,14 +872,27 @@ export async function updateQuantity(
     } else {
       throw new ApiError("INVALID_STATE", "Quantity cannot change in the current state");
     }
+    const updated = (await fetchParticipationRow(client, part.id)) as ParticipationRow;
     await writeAudit(client, {
       groupId,
       actorId,
-      action: "participation_quantity_updated",
+      action: "participation_quantity_amended",
       entityType: "participation",
       entityId: part.id,
-      safeBefore: { quantity: part.quantity },
-      safeAfter: { quantity: body.quantity },
+      safeBefore: {
+        state: part.state,
+        quantity: part.quantity,
+        acceptedOfferVersionId: part.accepted_offer_version_id,
+        totalMinor: totalBefore,
+      },
+      safeAfter: {
+        state: updated.state,
+        quantity: updated.quantity,
+        acceptedOfferVersionId: updated.accepted_offer_version_id,
+        totalMinor: totalFor(offer, updated.quantity),
+        amendmentConsent: true,
+        confirmationInvalidated: hadLiveConfirmation,
+      },
     });
     await recordIdempotency(client, {
       actorId,
@@ -812,7 +902,6 @@ export async function updateQuantity(
       resultCode: "200",
       resultResourceId: part.id,
     });
-    const updated = (await fetchParticipationRow(client, part.id)) as ParticipationRow;
     return buildParticipationDto(client, updated);
   });
 }
@@ -1230,6 +1319,35 @@ export async function getMyParticipation(
     if (!part || part.user_id !== actorId) {
       throw new ApiError("NOT_FOUND", "Participation not found");
     }
+    return buildParticipationDto(client, part);
+  } finally {
+    client.release();
+  }
+}
+
+/** The actor's OWN participation in one group, if any — the row the
+ *  group page renders as the "your current reservation" card on fresh
+ *  load (B02 repair, workstream 4). Returns null when the actor holds
+ *  no participation in the group; never another participant's row.
+ *  Callers pass only verified, non-suspended actors — guests and
+ *  suspended accounts get no participation, so they never reach here. */
+export async function getMyParticipationForGroup(
+  actor: Actor,
+  groupId: string,
+): Promise<ParticipationDto | null> {
+  const verified = requireVerifiedActor(actor);
+  const actorId = verified.userId as string;
+  const pool = getPool();
+  const client = await pool.connect();
+  try {
+    const res = await client.query<ParticipationRow>(
+      `SELECT id, group_id, user_id, state, quantity, accepted_offer_version_id,
+              accepted_at, waitlisted_at, created_at, updated_at
+         FROM participations WHERE group_id = $1 AND user_id = $2 LIMIT 1`,
+      [groupId, actorId],
+    );
+    const part = res.rows[0] ?? null;
+    if (!part) return null;
     return buildParticipationDto(client, part);
   } finally {
     client.release();

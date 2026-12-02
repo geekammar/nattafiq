@@ -258,3 +258,35 @@ that wins. Nothing here is silently resolved. The source documents in
   to the MVP launch scope, not as an exception to the guardrail.
 - **Wins:** Founder PWA decision (2026-11-29 ~23:28 EET); the "no native
   app" guardrail as written.
+
+## C18 — GET /groups/:id now serves guests the public projection; public groups stay viewable past COLLECTING
+
+- **Conflict:** Technical Design §5 restricts `GET /groups/:id` to
+  actor O/M (authorized detail; pending sees only their status) and
+  `GET /groups/public/:slug` to "public active only". The B02
+  integrated repair (founder-authorized 2026-12-02 ~00:26 EET, "fix
+  defects first") changes both: `GET /api/v1/groups/:id` now returns
+  the role-scoped view — guests on a published public group get the
+  public projection instead of 401 — and published public groups stay
+  viewable across COLLECTING, CONFIRMING, ORDERED, FULFILLING and
+  terminal states, showing title + status (expired/cancelled display
+  their status) instead of becoming dead links. The same rules drive
+  the `/g/[slug]` page via the shared module
+  `src/modules/groups/access.ts`, so page and API cannot disagree.
+- **Resolution:** The change is intentional per the founder's
+  requirements (live B01 acceptance defect 4: an approved private
+  member could not open the group page; public groups leaving
+  collecting became dead links) and was accepted by coordinator
+  decision at integration: cancelled groups showing title + status
+  instead of 404 is intentional, not a leak — no payment
+  instructions, member identities, or private contact appear in any
+  view, and unknown slugs / private groups for strangers / drafts
+  for non-owners / suspended groups still return the same neutral
+  404. `getGroupDetail` (used by the organizer dashboard and
+  reservation pages) keeps its historic semantics: full detail for
+  owner / approved member, minimal shape for pending, NOT_FOUND
+  otherwise. Documented in `docs/API_CONTRACTS.md` ("Group read
+  access") and `src/shared/endpoint-manifest.ts` (GET /groups/:id).
+  Source docs are not edited.
+- **Wins:** Founder-authorized integrated repair (2026-12-02); live
+  acceptance defect 4; coordinator integration decision.

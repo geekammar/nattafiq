@@ -2,10 +2,13 @@
  * ParticipationActions — participant-side actions on /my-reservations/[id]:
  * change quantity, accept the current offer, withdraw.
  *
- * Re-acceptance rule (server-enforced, UI reflects it): changing the
- * quantity clears the acceptance, and a new offer version requires an
- * explicit new acceptance. The UI therefore shows the acceptance state
- * against the CURRENT offer version id only — never a stale acceptance.
+ * Amendment rule (ADR-004, server-enforced, UI reflects it): changing
+ * the quantity is one explicit step — the participant consents to the
+ * amended quantity and the server-recalculated total on the CURRENT
+ * offer version, and the acceptance is preserved at the new quantity.
+ * A new offer version still requires an explicit new acceptance. The
+ * UI therefore shows the acceptance state against the CURRENT offer
+ * version id only — never a stale acceptance.
  *
  * After every successful mutation the page's server-rendered state
  * (summary, acceptance banner, status chip) is refreshed via
@@ -18,6 +21,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
+import { notifyGroupChanged } from "./freshness";
 import { formatMoneyMinor } from "./format";
 import type { z } from "zod";
 import { participationDtoSchema } from "@/shared/contracts";
@@ -31,6 +35,7 @@ export default function ParticipationActions({
   currentUnitPriceMinor,
   currentExtraPerUnitMinor,
   currentExtraPerParticipantMinor,
+  currentUnitLabel = null,
   groupSlug,
   groupLifecycle = null,
   confirmationRound = null,
@@ -42,6 +47,7 @@ export default function ParticipationActions({
   currentUnitPriceMinor: string | null;
   currentExtraPerUnitMinor: string;
   currentExtraPerParticipantMinor: string;
+  currentUnitLabel?: string | null;
   groupSlug: string;
   /** B02: the group's lifecycle + open confirmation round (if any). */
   groupLifecycle?: string | null;
@@ -53,6 +59,7 @@ export default function ParticipationActions({
   const [error, setError] = useState<string | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [acknowledgeRisk, setAcknowledgeRisk] = useState(false);
+  const [amendmentConsent, setAmendmentConsent] = useState(false);
   const router = useRouter();
 
   const acceptedCurrent =
@@ -89,8 +96,9 @@ export default function ParticipationActions({
       // Re-fetch the server components (summary, acceptance banner,
       // status chip) from the server. The server value always wins;
       // this component is not remounted, so the quantity input keeps
-      // its value.
+      // its value. Then tell other tabs to revalidate too.
       router.refresh();
+      notifyGroupChanged(groupSlug);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
     } finally {
@@ -127,7 +135,7 @@ export default function ParticipationActions({
         currentPricingKind === "FINAL" &&
         ["INTERESTED", "RESERVED"].includes(participation.state) ? (
         <p className="card border-s-4 border-warning bg-warning-soft text-sm font-bold" role="status">
-          لم تقبل العرض الحالي بعد — بما فيه عرض جديد نُشر بعد قبول سابق أو بعد تغيير الكمية. اقبله صراحةً
+          لم تقبل العرض الحالي بعد — بما فيه عرض جديد نُشر بعد قبول سابق. اقبله صراحةً
           أدناه.
         </p>
       ) : null}
@@ -204,21 +212,45 @@ export default function ParticipationActions({
               setError("لا يوجد عرض حالي لتغيير الكمية عليه.");
               return;
             }
+            if (!amendmentConsent) {
+              setError("وافق على الكمية المعدَّلة والإجمالي الجديد أولًا.");
+              return;
+            }
             void run("quantity", () =>
               apiFetch(`/api/v1/participations/${participation.id}/quantity`, {
                 method: "PATCH",
-                body: { quantity, offerVersionId: currentOfferVersionId },
+                body: {
+                  quantity,
+                  offerVersionId: currentOfferVersionId,
+                  amendmentConsent: true,
+                },
               }),
-            );
+            ).then(() => setAmendmentConsent(false));
           }}
         >
           <h2 className="text-lg">تغيير الكمية</h2>
           <p className="mt-1 text-sm text-muted">
-            تغيير الكمية يُلغي قبولك السابق للعرض — ستحتاج إلى قبوله مجددًا.
+            تعديل الكمية خطوة واحدة صريحة على العرض الحالي: يبقى قبولك للعرض ساريًا بالكمية
+            والإجمالي الجديدين.
           </p>
+          <dl className="mt-3 space-y-2 text-sm">
+            <div className="flex justify-between gap-4">
+              <dt className="text-muted">الكمية الحالية</dt>
+              <dd className="font-bold">{participation.quantity} وحدة</dd>
+            </div>
+            {currentPricingKind === "FINAL" && currentUnitPriceMinor !== null ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted">سعر الوحدة</dt>
+                <dd className="font-bold">
+                  {formatMoneyMinor(currentUnitPriceMinor)}
+                  {currentUnitLabel ? ` / ${currentUnitLabel}` : ""}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
           <div className="mt-3">
             <label className="label" htmlFor="res-quantity">
-              الكمية (وحدة)
+              الكمية الجديدة (وحدة)
             </label>
             <input
               id="res-quantity"
@@ -227,14 +259,37 @@ export default function ParticipationActions({
               min={1}
               max={1000}
               value={quantity}
-              onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+              onChange={(e) => {
+                setQuantity(Math.max(1, Number(e.target.value) || 1));
+                // The consent was for the previous quantity/total —
+                // a new quantity needs a fresh explicit consent.
+                setAmendmentConsent(false);
+              }}
               required
             />
           </div>
           {newTotal !== null ? (
             <p className="mt-2 text-base font-bold">الإجمالي الجديد: {formatMoneyMinor(newTotal)}</p>
           ) : null}
-          <button type="submit" className="btn-primary mt-3 w-full" disabled={busy !== null}>
+          <label className="mt-3 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1 h-5 w-5 shrink-0 accent-primary"
+              checked={amendmentConsent}
+              onChange={(e) => setAmendmentConsent(e.target.checked)}
+              required
+            />
+            <span>
+              أوافق على الكمية المعدَّلة ({quantity} وحدة)
+              {newTotal !== null ? ` والإجمالي الجديد (${formatMoneyMinor(newTotal)})` : ""} على
+              العرض الحالي.
+            </span>
+          </label>
+          <button
+            type="submit"
+            className="btn-primary mt-3 w-full"
+            disabled={busy !== null || !amendmentConsent}
+          >
             {busy === "quantity" ? "جارٍ الحفظ…" : "حفظ الكمية"}
           </button>
         </form>

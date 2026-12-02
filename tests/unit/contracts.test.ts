@@ -6,6 +6,7 @@ import {
   joinGroupSchema,
   offerPayloadSchema,
   paymentInstructionsSchema,
+  quantityPatchSchema,
   reportAbuseSchema,
 } from "@/shared/contracts";
 
@@ -84,6 +85,22 @@ describe("Zod contracts (strict: unknown keys rejected)", () => {
         instructions: "حوّل إلى الحساب",
       }).success,
     ).toBe(true);
+  });
+
+  it("quantity amendment requires the current offer version AND explicit consent (ADR-004)", () => {
+    const base = {
+      quantity: 2,
+      offerVersionId: "00000000-0000-4000-8000-000000000001",
+      amendmentConsent: true,
+    };
+    expect(quantityPatchSchema.safeParse(base).success).toBe(true);
+    // Missing consent: refused — the amendment is never implied.
+    const { amendmentConsent: _omitted, ...noConsent } = base;
+    void _omitted;
+    expect(quantityPatchSchema.safeParse(noConsent).success).toBe(false);
+    expect(quantityPatchSchema.safeParse({ ...base, amendmentConsent: false }).success).toBe(false);
+    expect(quantityPatchSchema.safeParse({ ...base, offerVersionId: "not-a-uuid" }).success).toBe(false);
+    expect(quantityPatchSchema.safeParse({ ...base, quantity: 0 }).success).toBe(false);
   });
 
   it("health response shape validates", () => {

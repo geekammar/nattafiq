@@ -16,6 +16,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
+import { notifyGroupChanged } from "./freshness";
 import {
   formatMoneyMinor,
   fulfillmentItemStateLabel,
@@ -38,6 +39,7 @@ function useAction() {
       await fn();
       if (doneMessage) setDone(doneMessage);
       router.refresh();
+      notifyGroupChanged();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
     } finally {

@@ -21,6 +21,7 @@ export const FIXTURE_IDS = {
   admin: "00000000-0000-4000-8000-000000000003",
   buyer2: "00000000-0000-4000-8000-000000000004",
   organizer2: "00000000-0000-4000-8000-000000000005",
+  suspendedBuyer: "00000000-0000-4000-8000-000000000008",
 } as const;
 
 export async function seedFixtureUsers(pool: Pool): Promise<void> {
@@ -30,6 +31,7 @@ export async function seedFixtureUsers(pool: Pool): Promise<void> {
     [FIXTURE_IDS.admin, "fixture-admin", "مسؤول تجريبي"],
     [FIXTURE_IDS.buyer2, "fixture-buyer-2", "مشترٍ تجريبي ثانٍ"],
     [FIXTURE_IDS.organizer2, "fixture-organizer-2", "منظّم تجريبي ثانٍ"],
+    [FIXTURE_IDS.suspendedBuyer, "fixture-suspended-buyer", "مشترٍ موقوف تجريبي"],
   ];
   for (const [id, subject, name] of rows) {
     await pool.query(

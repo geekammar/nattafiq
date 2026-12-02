@@ -12,8 +12,11 @@ import { updateQuantity } from "@/modules/participation/service";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** PATCH /api/v1/participations/:id/quantity — change own quantity.
- *  No silent re-confirmation: a changed quantity clears acceptance. */
+/** PATCH /api/v1/participations/:id/quantity — explicit quantity amendment
+ *  (ADR-004): the body must carry the current offerVersionId AND
+ *  amendmentConsent: true. With consent, a RESERVED participation keeps
+ *  its acceptance on the current offer at the amended quantity and the
+ *  server-recalculated total; without consent the amendment is refused. */
 export async function PATCH(
   req: Request,
   ctx: { params: Promise<{ id: string }> },

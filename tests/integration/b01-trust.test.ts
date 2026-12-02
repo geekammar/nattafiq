@@ -197,14 +197,117 @@ describe.runIf(hasDb)("b01 trust / admin / analytics (real PostgreSQL)", () => {
     );
   });
 
+  it("(B02r) authenticated double-submit — sequential and concurrent, fresh keys — creates exactly one report; a different reason/details creates a second", async () => {
+    const owner = await makeUser(pool);
+    const group = await makeGroup(pool, owner);
+    // Fresh reporters: the shared fixture buyer's 5/hour account bucket
+    // is consumed by the rate-limit test above, so dedup tests use
+    // their own users (their own buckets).
+    const reporter1 = testUserActor(await makeUser(pool));
+    const reporter2 = testUserActor(await makeUser(pool));
+
+    // Sequential double-submit with a fresh key each time (the old
+    // client bug: apiFetch minted a new UUID per call).
+    const first = await submitReport({
+      groupId: group,
+      body: { reasonCode: "SPAM" },
+      key: key(),
+      actor: reporter1,
+      clientIp: ip(31),
+    });
+    const second = await submitReport({
+      groupId: group,
+      body: { reasonCode: "SPAM" },
+      key: key(),
+      actor: reporter1,
+      clientIp: ip(31),
+    });
+    expect(second.reportId).toBe(first.reportId);
+    expect(await countReportsForGroup(group)).toBe(1);
+
+    // Concurrent double-submit: both fire before either commits; the
+    // group lock serializes them and the second dedupes to the first.
+    const [a, b] = await Promise.all([
+      submitReport({
+        groupId: group,
+        body: { reasonCode: "FAKE_OFFER" },
+        key: key(),
+        actor: reporter1,
+        clientIp: ip(32),
+      }),
+      submitReport({
+        groupId: group,
+        body: { reasonCode: "FAKE_OFFER" },
+        key: key(),
+        actor: reporter1,
+        clientIp: ip(32),
+      }),
+    ]);
+    expect(a.reportId).toBe(b.reportId);
+    expect(await countReportsForGroup(group)).toBe(2);
+
+    // A genuinely different report is NOT deduped: different reason…
+    const third = await submitReport({
+      groupId: group,
+      body: { reasonCode: "OTHER", details: "تفاصيل مختلفة" },
+      key: key(),
+      actor: reporter2,
+      clientIp: ip(33),
+    });
+    expect(third.reportId).not.toBe(first.reportId);
+    expect(await countReportsForGroup(group)).toBe(3);
+    // …and neither is the same reason with different details.
+    const fourth = await submitReport({
+      groupId: group,
+      body: { reasonCode: "OTHER", details: "تفاصيل أخرى" },
+      key: key(),
+      actor: reporter2,
+      clientIp: ip(33),
+    });
+    expect(fourth.reportId).not.toBe(third.reportId);
+    expect(await countReportsForGroup(group)).toBe(4);
+  });
+
+  it("(B02r) anonymous double-submit with fresh keys is NOT server-deduped (documented limitation: no stable anon identity)", async () => {
+    const owner = await makeUser(pool);
+    const group = await makeGroup(pool, owner);
+    // Two anonymous reporters are indistinguishable server-side
+    // (reporter_id NULL), so application dedup cannot tell a double
+    // click from two different people. The anon path relies on the
+    // idempotency key — and ReportForm now sends one stable key per
+    // form instead of a fresh UUID per call. This test pins the
+    // limitation so a future change cannot silently assume otherwise.
+    const first = await submitReport({
+      groupId: group,
+      body: { reasonCode: "SPAM" },
+      key: key(),
+      actor: null,
+      clientIp: ip(34),
+    });
+    const second = await submitReport({
+      groupId: group,
+      body: { reasonCode: "SPAM" },
+      key: key(),
+      actor: null,
+      clientIp: ip(34),
+    });
+    expect(second.reportId).not.toBe(first.reportId);
+    expect(await countReportsForGroup(group)).toBe(2);
+  });
+
   it("(1) authenticated reporter is recorded; the 6th report in an hour is RATE_LIMITED (5/hour/account)", async () => {
     const owner = await makeUser(pool);
     const group = await makeGroup(pool, owner);
     const reporter = buyerActor();
+    // B02 repair (usability): submitReport now dedupes an identical
+    // (reporter, group, reason, details) repeat within 24h to one row,
+    // so the five reports here use distinct reasons — the limit under
+    // test is per-account attempts, not identical rows.
+    const reasons = ["SPAM", "FAKE_OFFER", "TERMS_CHANGED", "NOT_DELIVERED", "PROHIBITED_CONTENT"] as const;
     for (let i = 0; i < 5; i++) {
       await submitReport({
         groupId: group,
-        body: { reasonCode: "SPAM" },
+        body: { reasonCode: reasons[i] },
         key: key(),
         actor: reporter,
         clientIp: ip(12),

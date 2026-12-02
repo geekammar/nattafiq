@@ -14,6 +14,13 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
+import { notifyGroupChanged } from "./freshness";
+import {
+  FRESHNESS_CHANNEL,
+  FRESHNESS_EVENT,
+  matchesSignal,
+  type InvalidationSignal,
+} from "@/shared/freshness";
 import OfferFields, { emptyOffer, type OfferFormValue } from "./offer-fields";
 import { poundsToMinor } from "./format";
 import type { z } from "zod";
@@ -47,8 +54,10 @@ function useAction() {
       await fn();
       // Re-fetch the server-rendered roster/summary from the server;
       // the server value always wins. No full reload, so any other
-      // open form on the dashboard keeps its input.
+      // open form on the dashboard keeps its input. Then tell other
+      // tabs to revalidate too.
       router.refresh();
+      notifyGroupChanged();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
     } finally {
@@ -181,6 +190,7 @@ export function NewOfferForm({
       setOpen(false);
       setOffer(emptyOffer);
       router.refresh();
+      notifyGroupChanged();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر نشر العرض الجديد.");
     } finally {
@@ -253,7 +263,24 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function InvitationCreator({ groupId }: { groupId: string }) {
+/**
+ * InvitationCreator — onChanged is called after a successful create
+ * and after a successful revoke of the just-created invitation, so
+ * the sibling InvitationList can re-fetch (Defect 3: the list used
+ * to stay stale — "لا توجد دعوات بعد" — until a manual reload,
+ * because create() only called setCreated()). The parent wires this
+ * to the list via InvitationSection below.
+ */
+export function InvitationCreator({
+  groupId,
+  slug,
+  onChanged,
+}: {
+  groupId: string;
+  /** Public slug, so the cross-tab invalidation signal stays group-scoped. */
+  slug?: string;
+  onChanged?: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<InvitationCreated | null>(null);
@@ -272,6 +299,13 @@ export function InvitationCreator({ groupId }: { groupId: string }) {
       });
       setCreated(data);
       setRevoked(false);
+      // The list is a sibling with no shared state — tell the parent
+      // to refresh it now, so the new invitation appears immediately
+      // (no manual reload). The one-time URL above is untouched.
+      onChanged?.();
+      // Cross-tab: another organizer tab showing this group's
+      // invitation list must refresh too (integrator wiring, WS2+WS3).
+      notifyGroupChanged(slug);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر إنشاء الدعوة.");
     } finally {
@@ -302,6 +336,12 @@ export function InvitationCreator({ groupId }: { groupId: string }) {
     try {
       await apiFetch<void>(`/api/v1/invitations/${created.id}/revoke`, { method: "POST", body: {} });
       setRevoked(true);
+      // The list row for this invitation must flip to REVOKED now —
+      // same refresh as after creation.
+      onChanged?.();
+      // Cross-tab: other tabs showing this group's invitation list
+      // must refresh too (integrator wiring, WS2+WS3).
+      notifyGroupChanged(slug);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر إلغاء الدعوة.");
     } finally {
@@ -372,41 +412,126 @@ export function InvitationCreator({ groupId }: { groupId: string }) {
   );
 }
 
-export function InvitationList({ groupId }: { groupId: string }) {
+/**
+ * InvitationList — metadata only, never raw tokens (the list endpoint
+ * returns no token; the full URL is shown once by InvitationCreator).
+ *
+ * Refresh model (Defect 3 fix):
+ *  - `load()` is the initial mount fetch: it drives the loading state.
+ *  - `refresh()` is the background re-fetch used after creation,
+ *    revocation, and whenever `refreshKey` changes: it never flashes
+ *    the loading state and never clears the last good list — on
+ *    failure it keeps the stale list visible and shows an error
+ *    banner with a retry instead of pretending the list is empty.
+ *  - Cross-tab freshness (integrator wiring, WS2+WS3): this list is
+ *    client-fetched, so router.refresh() alone cannot update it.
+ *    The effect below subscribes to the "nattafiq:invalidate"
+ *    window event (same tab) AND the "nattafiq-invalidate"
+ *    BroadcastChannel (other tabs) and calls `refresh()` when the
+ *    signal matches this group's slug (or is group-unspecific).
+ *    InvitationCreator emits that signal after every create/revoke.
+ */
+export function InvitationList({
+  groupId,
+  refreshKey,
+  slug,
+}: {
+  groupId: string;
+  refreshKey?: number;
+  /** Public slug, so cross-tab invalidation stays group-scoped. */
+  slug?: string;
+}) {
   const [items, setItems] = useState<InvitationListItem[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const router = useRouter();
 
+  const fetchItems = useCallback(async (): Promise<InvitationListItem[]> => {
+    const res = await fetch(`/api/v1/groups/${groupId}/invitations`, {
+      credentials: "same-origin",
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json()) as { data: InvitationListItem[] };
+    return json.data;
+  }, [groupId]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/groups/${groupId}/invitations`, {
-        credentials: "same-origin",
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as { data: InvitationListItem[] };
-      setItems(json.data);
+      setItems(await fetchItems());
     } catch {
       setError("تعذّر تحميل الدعوات.");
     } finally {
       setLoading(false);
     }
-  }, [groupId]);
+  }, [fetchItems]);
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await fetchItems();
+      setItems(data);
+      setError(null);
+    } catch {
+      // Keep the last good list on screen; the error says the data
+      // may be stale instead of silently showing an empty list.
+      setError("تعذّر تحديث قائمة الدعوات — البيانات المعروضة قد تكون قديمة.");
+    }
+  }, [fetchItems]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // Parent-driven refresh: InvitationSection bumps refreshKey after
+  // InvitationCreator creates or revokes an invitation. 0 is the
+  // initial value, already covered by the mount load() above.
+  useEffect(() => {
+    if (refreshKey === undefined || refreshKey === 0) return;
+    refresh();
+  }, [refreshKey, refresh]);
+
+  // Cross-tab / same-tab invalidation (integrator wiring, WS2+WS3):
+  // another tab creating or revoking an invitation for this group
+  // emits an invalidation signal; this list re-fetches on it.
+  // refresh() never flashes loading and never clears the last good
+  // list, so a stray signal is cheap and safe.
+  useEffect(() => {
+    const onSignal = (signal: unknown) => {
+      if (matchesSignal(signal, slug ?? null)) void refresh();
+    };
+    const onWindowEvent = (event: Event) =>
+      onSignal((event as CustomEvent<InvalidationSignal>).detail);
+    const onBroadcast = (event: MessageEvent) => onSignal(event.data);
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(FRESHNESS_CHANNEL);
+        channel.onmessage = onBroadcast;
+      }
+    } catch {
+      channel = null;
+    }
+    window.addEventListener(FRESHNESS_EVENT, onWindowEvent);
+    return () => {
+      window.removeEventListener(FRESHNESS_EVENT, onWindowEvent);
+      try {
+        channel?.close();
+      } catch {
+        // Close failure on unmount is harmless.
+      }
+    };
+  }, [slug, refresh]);
 
   async function revoke(id: string) {
     setError(null);
     setRevokingId(id);
     try {
       await apiFetch<void>(`/api/v1/invitations/${id}/revoke`, { method: "POST", body: {} });
-      await load();
+      await refresh();
       router.refresh();
+      notifyGroupChanged(slug);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر إلغاء الدعوة.");
     } finally {
@@ -422,43 +547,87 @@ export function InvitationList({ groupId }: { groupId: string }) {
       </p>
       {loading ? (
         <p className="mt-3 text-sm text-muted">جارٍ التحميل…</p>
-      ) : error ? (
-        <p className="mt-3 text-sm font-bold text-danger" role="alert">
-          {error}
-        </p>
-      ) : items === null || items.length === 0 ? (
-        <p className="mt-3 text-sm text-muted">لا توجد دعوات بعد.</p>
+      ) : items === null ? (
+        // Initial load failed: we know nothing about the list, so no
+        // empty-state text — only the error and a retry.
+        <>
+          <p className="mt-3 text-sm font-bold text-danger" role="alert">
+            {error ?? "تعذّر تحميل الدعوات."}
+          </p>
+          <button type="button" className="btn-secondary mt-3 px-4 py-2 text-sm" onClick={() => load()}>
+            إعادة المحاولة
+          </button>
+        </>
       ) : (
-        <ul className="mt-3 space-y-3">
-          {items.map((inv) => {
-            const status = invitationStatus(inv);
-            return (
-            <li key={inv.id} data-testid="invitation-item" className="border-t pt-3 text-sm">
-              <p>
-                <span className="font-bold">الحالة: </span>
-                {status === "ACTIVE" ? "نشطة" : status === "REVOKED" ? "ملغاة" : "منتهية"}
+        <>
+          {error ? (
+            <>
+              <p className="mt-3 text-sm font-bold text-danger" role="alert">
+                {error}
               </p>
-              <p className="mt-1 text-muted">
-                أُنشئت: {new Date(inv.createdAt).toLocaleString("ar-EG")} — تنتهي:{" "}
-                {new Date(inv.expiresAt).toLocaleString("ar-EG")}
-                {inv.revokedAt ? ` — أُلغيت: ${new Date(inv.revokedAt).toLocaleString("ar-EG")}` : ""}
-              </p>
-              {status === "ACTIVE" ? (
-                <button
-                  type="button"
-                  className="btn-secondary mt-2 px-4 py-2 text-sm"
-                  disabled={revokingId !== null}
-                  onClick={() => revoke(inv.id)}
-                >
-                  {revokingId === inv.id ? "جارٍ الإلغاء…" : "إلغاء الدعوة"}
-                </button>
-              ) : null}
-            </li>
-            );
-          })}
-        </ul>
+              <button
+                type="button"
+                className="btn-secondary mt-3 px-4 py-2 text-sm"
+                onClick={() => refresh()}
+              >
+                إعادة المحاولة
+              </button>
+            </>
+          ) : null}
+          {items.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">لا توجد دعوات بعد.</p>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {items.map((inv) => {
+                const status = invitationStatus(inv);
+                return (
+                <li key={inv.id} data-testid="invitation-item" className="border-t pt-3 text-sm">
+                  <p>
+                    <span className="font-bold">الحالة: </span>
+                    {status === "ACTIVE" ? "نشطة" : status === "REVOKED" ? "ملغاة" : "منتهية"}
+                  </p>
+                  <p className="mt-1 text-muted">
+                    أُنشئت: {new Date(inv.createdAt).toLocaleString("ar-EG")} — تنتهي:{" "}
+                    {new Date(inv.expiresAt).toLocaleString("ar-EG")}
+                    {inv.revokedAt ? ` — أُلغيت: ${new Date(inv.revokedAt).toLocaleString("ar-EG")}` : ""}
+                  </p>
+                  {status === "ACTIVE" ? (
+                    <button
+                      type="button"
+                      className="btn-secondary mt-2 px-4 py-2 text-sm"
+                      disabled={revokingId !== null}
+                      onClick={() => revoke(inv.id)}
+                    >
+                      {revokingId === inv.id ? "جارٍ الإلغاء…" : "إلغاء الدعوة"}
+                    </button>
+                  ) : null}
+                </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
       )}
     </section>
+  );
+}
+
+/**
+ * InvitationSection — the parent that synchronizes InvitationCreator
+ * and InvitationList (Defect 3). The creator and the list are
+ * siblings with no shared state, so this wrapper owns a refresh
+ * counter: every successful create / revoke in the creator bumps it,
+ * and the list re-fetches on the bump. The dashboard page renders
+ * this one component instead of the two siblings directly.
+ */
+export function InvitationSection({ groupId, slug }: { groupId: string; slug?: string }) {
+  const [refreshKey, setRefreshKey] = useState(0);
+  const bump = useCallback(() => setRefreshKey((k) => k + 1), []);
+  return (
+    <>
+      <InvitationCreator groupId={groupId} slug={slug} onChanged={bump} />
+      <InvitationList groupId={groupId} refreshKey={refreshKey} slug={slug} />
+    </>
   );
 }
 
@@ -481,8 +650,10 @@ export function CancelGroupForm({ groupId, groupRevision }: { groupId: string; g
       });
       // The server page stops rendering this form once the group is
       // cancelled; refresh so the lifecycle chip shows "ملغاة" and
-      // the cancel action disappears without a reload.
+      // the cancel action disappears without a reload. Then tell
+      // other tabs to revalidate too.
       router.refresh();
+      notifyGroupChanged();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر إلغاء المجموعة.");
     } finally {
@@ -599,6 +770,7 @@ export function ConfirmationSection({
       await fn();
       setNotice(okMessage);
       router.refresh();
+      notifyGroupChanged();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
     } finally {

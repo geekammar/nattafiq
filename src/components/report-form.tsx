@@ -25,15 +25,23 @@ export default function ReportForm({ groupId }: { groupId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // One idempotency key per form (not per call): a double-click or a
+  // retry of the same submission replays the first report instead of
+  // creating a second one. The server ALSO dedupes authenticated
+  // repeats (same reporter + group + reason + details within 24h),
+  // so a duplicate cannot slip through even with a fresh key.
+  const [reportKey] = useState(() => crypto.randomUUID());
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setError(null);
     setBusy(true);
     try {
       await apiFetch(`/api/v1/groups/${groupId}/reports`, {
         method: "POST",
         body: { reasonCode, details: details.trim() === "" ? undefined : details.trim() },
+        idempotencyKey: reportKey,
       });
       setDone(true);
     } catch (err) {

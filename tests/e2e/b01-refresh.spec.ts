@@ -167,7 +167,7 @@ test.describe("B01 refresh after join", () => {
 });
 
 test.describe("B01 refresh after quantity / accept / withdraw / cancel", () => {
-  test("quantity change, re-acceptance, withdrawal and cancellation update without reload", async ({
+  test("quantity change (acceptance preserved), withdrawal and cancellation update without reload", async ({
     page,
     request,
   }) => {
@@ -183,7 +183,13 @@ test.describe("B01 refresh after quantity / accept / withdraw / cancel", () => {
     });
     expect(join.state).toBe("RESERVED");
 
-    // Quantity change.
+    // Quantity change (ADR-004, B02 repair workstream 1): one explicit
+    // step — the form shows the new total and the save button stays
+    // disabled until the amendment consent is checked. With consent
+    // the acceptance is PRESERVED at the new quantity (no re-accept
+    // step) and the total is server-recalculated. Server state, no
+    // reload: the summary shows the new quantity and the input keeps
+    // its value across the refresh (no full remount).
     await setFixture(page, BUYER);
     await page.goto("/my-reservations");
     await waitHydrated(page);
@@ -191,21 +197,18 @@ test.describe("B01 refresh after quantity / accept / withdraw / cancel", () => {
     await expect(page.getByText("ملخص الحجز")).toBeVisible();
     await waitHydrated(page);
     await page.locator("#res-quantity").fill("3");
+    // The "٤٥٠" total appears twice (total line + consent label) — scope to the total line.
+    await expect(
+      page.locator("form[aria-label='تغيير الكمية'] p", { hasText: /الإجمالي الجديد: / }),
+    ).toContainText("٤٥٠");
+    await expect(page.getByRole("button", { name: "حفظ الكمية" })).toBeDisabled();
+    await page.getByLabel(/أوافق على الكمية المعدَّلة/).check();
     await page.getByRole("button", { name: "حفظ الكمية" }).click();
-    // Server state, no reload: acceptance is cleared and the summary
-    // shows the new quantity. The input keeps its value across the
-    // refresh (no full remount).
-    await expect(page.getByText("لم تقبل العرض الحالي بعد")).toBeVisible();
+    await expect(page.getByText("قبلتَ العرض الحالي.")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("لم تقبل العرض الحالي بعد")).toHaveCount(0);
     await expect(page.locator("#res-quantity")).toHaveValue("3");
     await expect(page.locator("dl dd").first()).toContainText("3 وحدة");
-
-    // Re-acceptance. Generous timeout: the first hit on the
-    // accept-offer route in the dev server compiles it, which is
-    // slow on throttled sandbox CPUs (same pattern as b01.spec.ts).
-    await page.getByLabel(/قرأت العرض الحالي/).check();
-    await page.getByRole("button", { name: "أقبل العرض الحالي" }).click();
-    await expect(page.getByText("قبلتَ العرض الحالي.")).toBeVisible({ timeout: 60000 });
-    await expect(page.getByText("لم تقبل العرض الحالي بعد")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "أقبل العرض الحالي" })).toHaveCount(0);
 
     // Withdrawal.
     await page.getByRole("button", { name: "انسحب من المجموعة" }).click();
@@ -234,9 +237,13 @@ test.describe("B01 refresh after quantity / accept / withdraw / cancel", () => {
     await expect(page.getByRole("button", { name: "إلغاء المجموعة" })).toHaveCount(0);
     await expect(page.getByText("تجمع مشاركين")).toHaveCount(0);
 
-    // The public page now renders the neutral not-found state.
+    // The public page now renders the cancelled status (B02 repair,
+    // workstream 4) instead of the old neutral not-found state:
+    // title + status, joining closed.
     await page.goto(`/g/${group.slug}`);
-    await expect(page.getByText("المجموعة غير موجودة")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("أُلغيت هذه المجموعة.")).toBeVisible();
+    await expect(page.getByText("المجموعة غير موجودة")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "انضم الآن" })).toHaveCount(0);
   });
 });

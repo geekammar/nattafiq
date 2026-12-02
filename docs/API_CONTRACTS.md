@@ -42,8 +42,8 @@ JSON, `bigint` on the server. No floats.
 |---|---|---|---|---|---|---|
 | GET /healthz | V | Service health: status, build SHA, DB readiness. No secrets. | n/a | infra/db + app/api | B00 | ✅ IMPLEMENTED |
 | POST /groups | U | Create group in DRAFT; policy allowlist enforced | required | modules/groups | B01 | ✅ IMPLEMENTED |
-| GET /groups/public/:slug | V | Public group DTO (public active only) | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
-| GET /groups/:id | O | Authorized detail; pending sees own status only | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
+| GET /groups/public/:slug | V | Public group DTO (published public groups, ACTIVE, any lifecycle except DRAFT; expired/cancelled show their status) | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
+| GET /groups/:id | V | Role-scoped group view (B02r member access): owner/approved member = authorized detail + role + own participation; pending = minimal status only; anyone else on a published public group = public projection; otherwise neutral 404 | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
 | GET /me/groups | U | Owned/joined summaries (cursor) | n/a | modules/groups | B01 | ✅ IMPLEMENTED |
 | GET /groups/:id/participants | O | Owner roster, minimal fields | n/a | modules/participation | B01 | ✅ IMPLEMENTED |
 | GET /me/participations/:id | M | Own participation snapshot only | n/a | modules/participation | B01 | ✅ IMPLEMENTED |
@@ -57,7 +57,7 @@ JSON, `bigint` on the server. No floats.
 | POST /groups/:id/join | U | Join public group; unknown offer → INTERESTED; private via redeem/approval only | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/approve | O | Approve pending private join; capacity check | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/reject | O | Reject pending private join (reasonCode) | required | modules/participation | B01 | ✅ IMPLEMENTED |
-| PATCH /participations/:id/quantity | M | Change own quantity; before final confirmation; no silent re-confirm | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| PATCH /participations/:id/quantity | M | Explicit quantity amendment (ADR-004): current offerVersionId + amendmentConsent: true required; RESERVED keeps its acceptance at the amended quantity and server-recalculated total; COLLECTING only; failed amendment changes nothing; audit `participation_quantity_amended` | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/accept-offer | M | Accept current FINAL offer; capacity re-checked | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/withdraw | M | Withdraw own participation before execution | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/promote | O | Promote waitlisted FIFO; whole quantity; reserve under lock; participant confirms itself | required | modules/participation | B01 | ✅ IMPLEMENTED |
@@ -131,6 +131,19 @@ no offer details until approval.
 - **Group completion** is derived transactionally after item outcomes: all
   terminal with an issue → `CLOSED_WITH_ISSUES`; all received → `COMPLETED`.
   No generic status PATCH.
+- **Group read access (B02 repair, workstream 4)** — one shared module
+  (`src/modules/groups/access.ts`) decides every group view, so the
+  `/g/[slug]` page and `GET /api/v1/groups/:id` can never disagree:
+  owner (any lifecycle incl. DRAFT, any moderation) and approved member
+  see the authorized detail + their own reservation (rendered on every
+  load, incl. fresh); pending applicants see only their own status;
+  published public groups stay viewable across COLLECTING, CONFIRMING,
+  ORDERED, FULFILLING and terminal states (joining only while
+  COLLECTING; expired/cancelled display their status, never a dead
+  link); drafts stay private; suspended groups expose no public content;
+  suspended accounts never get member views; everyone else gets the
+  same neutral 404. No view contains payment instructions, member
+  identities, or private contact; OG metadata is public-projection-only.
 - **Payment acknowledgement (COD)** by the owner only records a report, not
   proof of supplier receipt; never mark it verified.
 - **Anonymous reports** are keyed to a server-generated anonymous identity

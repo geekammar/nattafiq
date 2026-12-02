@@ -186,6 +186,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
           currentUnitPriceMinor={offer?.unitPriceMinor ?? null}
           currentExtraPerUnitMinor={offer?.extraPerUnitMinor ?? "0"}
           currentExtraPerParticipantMinor={offer?.extraPerParticipantMinor ?? "0"}
+          currentUnitLabel={offer?.unitLabel ?? null}
           groupSlug={participation.groupSlug}
           groupLifecycle={group?.lifecycle ?? null}
           confirmationRound={confirmationStatus?.round ?? null}

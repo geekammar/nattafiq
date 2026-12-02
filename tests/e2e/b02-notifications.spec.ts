@@ -123,13 +123,13 @@ async function approveMember(
   await page.getByRole("button", { name: "موافقة" }).first().click();
   await expect(page.getByText("يحتاج إجراءً الآن:")).toHaveCount(0, { timeout: 15000 });
 
-  return { groupId: published.id as string, slug: published.slug as string };
+  return { groupId: published.id as string, slug: published.slug as string, title };
 }
 
 // One shared approval per project run (desktop + mobile each run
 // beforeAll once): 2 groups on ORG_A. The mark-read test does its own
 // approval on ORG_B/BUYER so a retry never sees an already-read row.
-let shared: { groupId: string; slug: string } | null = null;
+let shared: { groupId: string; slug: string; title: string } | null = null;
 
 test.describe("B02 Journey F — in-app notifications", () => {
   test.beforeAll(async ({ browser, request }) => {
@@ -180,7 +180,7 @@ test.describe("B02 Journey F — in-app notifications", () => {
   });
 
   test("deep link lands on the right group", async ({ page }) => {
-    const { slug } = shared as { groupId: string; slug: string };
+    const { slug, title } = shared as { groupId: string; slug: string; title: string };
 
     await setFixture(page, BUYER2);
     await page.goto("/notifications");
@@ -191,6 +191,10 @@ test.describe("B02 Journey F — in-app notifications", () => {
     await expect(item).toHaveCount(1);
     await item.locator(`a[href="/g/${slug}"]`).click();
     await expect(page).toHaveURL(new RegExp(`/g/${slug}$`));
+    // B02 repair (workstream 4): the member deep link must resolve to
+    // the group itself — not the neutral not-found state (Defect 4).
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText("حجزك الحالي")).toBeVisible();
   });
 
   test("preferences: no prompt on load; push pending is shown honestly", async ({ page }) => {
