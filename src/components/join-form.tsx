@@ -73,7 +73,7 @@ function QuantityField({
         min={1}
         max={1000}
         value={quantity}
-        onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+        onChange={(e) => setQuantity(Math.min(1000, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
         required
       />
       <p className="mt-1 text-sm text-muted">
@@ -89,18 +89,27 @@ function TotalPreview({
   unitPriceMinor,
   quantity,
   totalMinor,
+  extraPerUnitMinor,
+  extraPerParticipantMinor,
 }: {
   pricingKind: string;
   unitPriceMinor: string | null;
   quantity: number;
   totalMinor: string | null;
+  extraPerUnitMinor: string | null;
+  extraPerParticipantMinor: string | null;
 }) {
   if (totalMinor !== null) {
     return (
-      <p className="mt-3 text-lg font-bold">
-        الإجمالي: {formatMoneyMinor(totalMinor)}{" "}
-        <span className="text-sm font-normal text-muted">(يشمل المصاريف الإضافية المعلنة)</span>
-      </p>
+      <div className="mt-3">
+        <p className="text-sm text-muted">سعر الوحدة: {formatMoneyMinor(unitPriceMinor)}</p>
+        <p className="text-sm text-muted">رسوم لكل وحدة: {formatMoneyMinor(extraPerUnitMinor)}</p>
+        <p className="text-sm text-muted">رسوم لكل مشارك: {formatMoneyMinor(extraPerParticipantMinor)}</p>
+        <p className="text-lg font-bold">
+          الإجمالي: {formatMoneyMinor(totalMinor)}{" "}
+          <span className="text-sm font-normal text-muted">(يشمل المصاريف الإضافية المعلنة)</span>
+        </p>
+      </div>
     );
   }
   if (pricingKind === "FINAL" && unitPriceMinor !== null) {
@@ -247,6 +256,8 @@ export default function JoinForm({
           unitPriceMinor={unitPriceMinor}
           quantity={quantity}
           totalMinor={totalMinor}
+          extraPerUnitMinor={extraPerUnitMinor}
+          extraPerParticipantMinor={extraPerParticipantMinor}
         />
         <p className="mt-3 text-sm text-muted">
           تحتاج إلى حساب موثّق قبل تأكيد الحجز — ولن يُحفظ أي حجز قبل أن تراجع التفاصيل وتؤكدها بنفسك بعد
@@ -294,6 +305,8 @@ export default function JoinForm({
         unitPriceMinor={unitPriceMinor}
         quantity={quantity}
         totalMinor={totalMinor}
+        extraPerUnitMinor={extraPerUnitMinor}
+        extraPerParticipantMinor={extraPerParticipantMinor}
       />
       <label className="mt-4 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
         <input

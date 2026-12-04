@@ -29,6 +29,7 @@ export function formatDate(iso: string | null | undefined): string {
   return new Intl.DateTimeFormat("ar-EG", {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone: "Africa/Cairo",
   }).format(d);
 }
 

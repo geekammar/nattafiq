@@ -427,8 +427,8 @@ export default async function PublicGroupPage({ params }: { params: Promise<{ sl
                 offerVersionId={group.currentOfferVersionId}
                 pricingKind={group.pricingKind}
                 unitPriceMinor={group.unitPriceMinor}
-                extraPerUnitMinor={null}
-                extraPerParticipantMinor={null}
+                extraPerUnitMinor={group.extraPerUnitMinor}
+                extraPerParticipantMinor={group.extraPerParticipantMinor}
                 minUnits={group.minUnits}
                 maxUnits={group.maxUnits}
                 signedIn={signedIn}

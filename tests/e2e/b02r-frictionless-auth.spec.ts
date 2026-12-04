@@ -78,8 +78,8 @@ function createGroupBody(title: string) {
       currency: "EGP",
       unitPriceMinor: "15000",
       referencePriceMinor: "20000",
-      extraPerUnitMinor: "0",
-      extraPerParticipantMinor: "0",
+      extraPerUnitMinor: "500",
+      extraPerParticipantMinor: "1000",
       supplierName: "مورد اختبار",
       supplierAcceptanceSource: "رسالة واتساب من المورد بتأكيد السعر والكمية",
       deliveryTerms: "تسليم خلال أسبوع",
@@ -168,11 +168,11 @@ test.describe("B02r frictionless auth — guest quantity + intent", () => {
     await expect(page.getByRole("heading", { name: "ضيف بلا تسجيل" })).toBeVisible();
 
     // 2. Guest selects a quantity and views the cost preview
-    // (acceptance test 2): unit price 150 EGP x 3 = 450 EGP subtotal
-    // before any announced extras.
+    // (acceptance test 2): 3 * (150 + 5) + 10 = 475 EGP.
     await fillQuantity(page, "3");
-    await expect(page.getByText("المجموع للوحدات")).toContainText(egp.format(450));
-    await expect(page.getByText("قبل المصاريف الإضافية المعلنة")).toBeVisible();
+    await expect(page.getByText("الإجمالي:", { exact: false })).toContainText(egp.format(475));
+    await expect(page.getByText("رسوم لكل وحدة:")).toContainText(egp.format(5));
+    await expect(page.getByText("رسوم لكل مشارك:")).toContainText(egp.format(10));
 
     // 3. Guest initiates joining: the sign-in link returns to THIS
     // group (acceptance tests 3-4, redirect half). The generous

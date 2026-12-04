@@ -573,6 +573,8 @@ export const publicGroupDtoSchema = z
     description: z.string().optional(),
     pricingKind: z.enum(["FINAL", "ESTIMATE", "UNKNOWN"]),
     unitPriceMinor: moneyMinorSchema.nullable(),
+    extraPerUnitMinor: moneyMinorSchema,
+    extraPerParticipantMinor: moneyMinorSchema,
     /** Reference (single-buyer) unit price, when the organizer gave one.
      *  Savings are shown ONLY when this is a valid price above the group
      *  price — never a fabricated discount. */

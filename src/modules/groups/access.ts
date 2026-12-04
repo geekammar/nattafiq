@@ -332,6 +332,8 @@ export async function buildPublicGroupDto(
     pricingKind: offer.pricing_kind,
     unitPriceMinor:
       offer.unit_price_minor === null ? null : minorToString(offer.unit_price_minor),
+    extraPerUnitMinor: minorToString(offer.extra_per_unit_minor),
+    extraPerParticipantMinor: minorToString(offer.extra_per_participant_minor),
     referencePriceMinor:
       offer.reference_price_minor === null ? null : minorToString(offer.reference_price_minor),
     currency: "EGP",
