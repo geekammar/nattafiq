@@ -7,7 +7,9 @@
  */
 import { redirect } from "next/navigation";
 import { ApiError } from "@/shared/errors";
-import { AuthNotConfigured, getAuthAdapter } from "@/infra/auth";
+import { getAuthAdapter } from "@/infra/auth";
+import { getPageActor } from "@/components/actor";
+import InstallButton from "@/components/install-button";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,13 +27,14 @@ function AuthUnavailable() {
 }
 
 export default async function AccountPage() {
-  let actor;
-  try {
-    actor = await getAuthAdapter().getActor(new Request("http://localhost/account"));
-  } catch (err) {
-    if (err instanceof AuthNotConfigured) return <AuthUnavailable />;
-    throw err;
-  }
+  // Resolve the actor from the incoming request headers (getPageActor),
+  // like every other B01 page: the Clerk adapter resolves the session
+  // from its own cookies, and the dev-fixture adapter reads the
+  // x-dev-fixture header. The previous code built a synthetic request
+  // with no headers, so fixture-authenticated page loads always saw a
+  // visitor and redirected to /sign-in (found by the B02 PWA e2e).
+  const actor = await getPageActor();
+  if (actor === null) return <AuthUnavailable />;
   if (!actor.userId) redirect("/sign-in");
   if (!actor.verified) {
     return (
@@ -91,6 +94,13 @@ export default async function AccountPage() {
           هويتك الداخلية مربوطة بحساب تسجيل الدخول (Clerk) وليست بالبريد
           الإلكتروني — تغيير البريد لا يغيّر حسابك.
         </p>
+      </div>
+      <div className="card mt-6 space-y-3">
+        <h2 className="text-xl">التطبيق على جهازك</h2>
+        <p className="text-sm text-muted">
+          ثبّت نتفق على شاشتك الرئيسية لوصول أسرع. التثبيت اختياري — كل شيء يعمل من المتصفح بدون تثبيت.
+        </p>
+        <InstallButton />
       </div>
     </div>
   );

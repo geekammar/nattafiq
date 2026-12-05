@@ -10,6 +10,9 @@
  *    and reports success honestly ("تم نسخ رابط الدعوة");
  *  - the organizer can revoke the just-created invitation from the
  *    dashboard ("إلغاء هذه الدعوة");
+ *  - a newly created invitation appears in the invitation list
+ *    WITHOUT a manual reload (Defect 3 regression), and revoking
+ *    from the list flips that row to revoked in place;
  *  - malformed tokens get the "copy the full link" message;
  *  - unknown, expired and revoked tokens all show the same neutral
  *    Arabic message and reveal NO group data.
@@ -88,9 +91,31 @@ function uniqueTitle(prefix: string) {
  * Pages render SSR HTML before React hydrates: interacting before
  * hydration silently loses the input. Wait for network idle after
  * every navigation and after every action that reloads the page.
+ * Navigations use waitUntil "domcontentloaded" (not the default
+ * "load"): on throttled CPUs the load event can stall past the test
+ * timeout even though the SSR page already rendered — every test
+ * still waits for the exact elements it asserts.
  */
 async function waitForHydration(page: Page) {
-  await page.waitForLoadState("networkidle");
+  // networkidle NEVER fires while the Next.js dev HMR websocket is open
+  // (proven by a CI trace: ws://localhost:3000/_next/webpack-hmr stays
+  // connected for the whole page lifetime, and Playwright counts it as
+  // network activity) — so bound it and never fail on it. The real
+  // hydration signal follows: React 19 marks mounted nodes with
+  // __reactFiber$ / __reactProps$ keys (pattern proven in b02-payments).
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+  await page.waitForFunction(
+    () => {
+      for (const el of [document.body, document.querySelector("main")]) {
+        if (!el) continue;
+        for (const k of Object.keys(el)) {
+          if (k.startsWith("__reactFiber$") || k.startsWith("__reactProps$")) return true;
+        }
+      }
+      return false;
+    },
+    { timeout: 30_000 },
+  );
 }
 
 test.describe.serial("B01 invitations — repair", () => {
@@ -103,6 +128,11 @@ test.describe.serial("B01 invitations — repair", () => {
   let groupTitle: string;
 
   test.beforeAll(async ({ request }) => {
+    // Cold dev server: group create + publish + list warm-up compile
+    // several routes on first hit — on throttled CPUs a single route
+    // compile has been observed above 100s, so the 30s default hook
+    // timeout (and even 120s) is not enough. 300s is a ceiling only.
+    test.setTimeout(300_000);
     groupTitle = uniqueTitle("مجموعة دعوات خاصة");
     const body = {
       intent: "KNOWN_OFFER",
@@ -134,11 +164,74 @@ test.describe.serial("B01 invitations — repair", () => {
       expectedRevision: created.group.revision,
     });
     groupId = published.id;
+
+    // Warm the invitations list route: its first hit compiles the
+    // route on the dev server, which on throttled CPUs can take
+    // longer than the 15s expect timeout — without this, the first
+    // test's list would still say "جارٍ التحميل…" when it asserts
+    // the empty state.
+    const warm = await request.get(`/api/v1/groups/${groupId}/invitations`, {
+      headers: apiHeaders(ADMIN),
+    });
+    if (!warm.ok()) {
+      throw new Error(`GET invitations warm-up -> ${warm.status()} ${await warm.text()}`);
+    }
+
+    // Warm the revoke route the same way, with a nonexistent id: it
+    // fails the lookup before any write (nothing is revoked), but
+    // the route is compiled so the UI revoke in the first test does
+    // not eat the 15s expect timeout compiling it on first hit.
+    const warmRevoke = await request.post(
+      "/api/v1/invitations/00000000-0000-0000-0000-000000000000/revoke",
+      {
+        headers: { ...apiHeaders(ADMIN), "Idempotency-Key": crypto.randomUUID() },
+        data: {},
+      },
+    );
+    if (warmRevoke.status() === 204) {
+      throw new Error("revoke warm-up unexpectedly succeeded for a nonexistent invitation");
+    }
   });
 
   async function createInvitation(request: APIRequestContext, body: Record<string, unknown> = {}) {
     return apiPost(request, `/api/v1/groups/${groupId}/invitations`, ADMIN, body);
   }
+
+  test("newly created invitation appears in the list without a reload, and list revoke refreshes in place", async ({
+    page,
+  }) => {
+    // Defect 3 regression: right after the organizer creates an
+    // invitation the list used to keep saying "لا توجد دعوات بعد"
+    // until a manual reload. This test runs FIRST in the file so the
+    // list starts genuinely empty (beforeAll creates only the group),
+    // then creates via the dashboard UI and asserts the list updates
+    // with no reload anywhere. One UI creation, zero redeem attempts.
+    await page.context().setExtraHTTPHeaders({ "x-dev-fixture": ADMIN });
+    await page.goto(`/my-groups/${groupId}`, { waitUntil: "domcontentloaded" });
+    await waitForHydration(page);
+
+    const list = page.locator("section[aria-label='الدعوات الحالية']");
+    // Generous timeout: even warmed, the list fetch competes with
+    // route compilation on the throttled dev server.
+    await expect(list.getByText("لا توجد دعوات بعد.")).toBeVisible({ timeout: 60000 });
+    await expect(list.locator('[data-testid="invitation-item"]')).toHaveCount(0);
+
+    await page.getByRole("button", { name: "إنشاء دعوة جديدة" }).click();
+    await expect(page.getByText("تم إنشاء الدعوة — الرابط يظهر مرة واحدة فقط.")).toBeVisible();
+
+    // No reload: the new invitation is already in the list.
+    await expect(list.locator('[data-testid="invitation-item"]')).toHaveCount(1);
+    await expect(list.locator('[data-testid="invitation-item"]', { hasText: "نشطة" })).toHaveCount(1);
+    await expect(list.getByText("لا توجد دعوات بعد.")).toHaveCount(0);
+
+    // Revoke from the list itself: the same row flips to revoked in
+    // place, with no reload either.
+    await list.getByRole("button", { name: "إلغاء الدعوة", exact: true }).click();
+    await expect(list.locator('[data-testid="invitation-item"]', { hasText: "ملغاة" })).toHaveCount(1, {
+      timeout: 60000,
+    });
+    await expect(list.getByRole("button", { name: "إلغاء الدعوة", exact: true })).toHaveCount(0);
+  });
 
   test("signed-out visitor returns to the same invite after sign-in", async ({ browser, request }) => {
     const invitation = await createInvitation(request);
@@ -148,11 +241,15 @@ test.describe.serial("B01 invitations — repair", () => {
     const ctx = await browser.newContext();
     const anonPage = await ctx.newPage();
     try {
+      // Default waitUntil ("load") here, NOT domcontentloaded: the
+      // invite page answers a signed-out visitor with a redirect, and
+      // domcontentloaded turns that redirect into a net::ERR_ABORTED
+      // goto failure. The URL assertion below auto-waits anyway.
       await anonPage.goto(`/invite/${invitation.token}`);
       // The invite page redirects to sign-in WITH the invite as the
       // post-sign-in destination.
-      expect(anonPage.url()).toContain(
-        `/sign-in?redirect_url=%2Finvite%2F${invitation.token}`,
+      await expect(anonPage).toHaveURL(
+        new RegExp(`/sign-in\\?redirect_url=%2Finvite%2F${invitation.token}$`),
       );
       await expect(anonPage.getByRole("heading", { name: "تسجيل الدخول" })).toBeVisible();
     } finally {
@@ -165,10 +262,19 @@ test.describe.serial("B01 invitations — repair", () => {
   }) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.context().setExtraHTTPHeaders({ "x-dev-fixture": ADMIN });
-    await page.goto(`/my-groups/${groupId}`);
+    await page.goto(`/my-groups/${groupId}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
+    // Hydration proof before clicking: networkidle alone does not
+    // guarantee React hydrated — a pre-hydration click on the SSR
+    // button is silently lost. The client list only renders items
+    // after hydration + its own fetch, so the two invitations from
+    // the earlier tests (one revoked, one active) prove it.
+    const list = page.locator("section[aria-label='الدعوات الحالية']");
+    await expect(list.locator('[data-testid="invitation-item"]')).toHaveCount(2, { timeout: 60000 });
     await page.getByRole("button", { name: "إنشاء دعوة جديدة" }).click();
-    await expect(page.getByText("تم إنشاء الدعوة — الرابط يظهر مرة واحدة فقط.")).toBeVisible();
+    await expect(page.getByText("تم إنشاء الدعوة — الرابط يظهر مرة واحدة فقط.")).toBeVisible({
+      timeout: 60000,
+    });
 
     // The displayed URL is the complete absolute invite URL. (The
     // dashboard also renders ShareButtons for the public group link,
@@ -193,7 +299,7 @@ test.describe.serial("B01 invitations — repair", () => {
 
   test("malformed token tells the user to copy the full link", async ({ page }) => {
     await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
-    await page.goto("/invite/abc");
+    await page.goto("/invite/abc", { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
     await expect(page.getByRole("heading", { name: "دعوة خاصة" })).toBeVisible();
     await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
@@ -207,7 +313,7 @@ test.describe.serial("B01 invitations — repair", () => {
   test("unknown token shows the neutral message and no group data", async ({ page }) => {
     const unknownToken = randomBytes(32).toString("base64url");
     await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
-    await page.goto(`/invite/${unknownToken}`);
+    await page.goto(`/invite/${unknownToken}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
     await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
     await expect(page.getByText("الدعوة غير صالحة أو منتهية.")).toBeVisible({ timeout: 15000 });
@@ -225,7 +331,7 @@ test.describe.serial("B01 invitations — repair", () => {
     });
     await page.waitForTimeout(21_000);
     await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER2 });
-    await page.goto(`/invite/${invitation.token}`);
+    await page.goto(`/invite/${invitation.token}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
     await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
     await expect(page.getByText("الدعوة غير صالحة أو منتهية.")).toBeVisible({ timeout: 15000 });
@@ -236,7 +342,7 @@ test.describe.serial("B01 invitations — repair", () => {
     const invitation = await createInvitation(request);
     await apiPostNoContent(request, `/api/v1/invitations/${invitation.id}/revoke`, ADMIN, {});
     await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
-    await page.goto(`/invite/${invitation.token}`);
+    await page.goto(`/invite/${invitation.token}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
     await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
     await expect(page.getByText("الدعوة غير صالحة أو منتهية.")).toBeVisible({ timeout: 15000 });

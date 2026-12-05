@@ -15,6 +15,8 @@ const FIXTURES = [
   { id: "00000000-0000-4000-8000-000000000003", issuer: "dev-fixture", authSubject: "fixture-admin", displayName: "مسؤول تجريبي" },
   { id: "00000000-0000-4000-8000-000000000004", issuer: "dev-fixture", authSubject: "fixture-buyer-2", displayName: "مشترٍ تجريبي ثانٍ" },
   { id: "00000000-0000-4000-8000-000000000005", issuer: "dev-fixture", authSubject: "fixture-organizer-2", displayName: "منظّم تجريبي ثانٍ" },
+  // Suspended buyer — B02 repair workstream 4 (member-access e2e).
+  { id: "00000000-0000-4000-8000-000000000008", issuer: "dev-fixture", authSubject: "fixture-suspended-buyer", displayName: "مشترٍ موقوف تجريبي" },
   // Third/fourth organizers — the refresh e2e suite (tests/e2e/b01-refresh.spec.ts)
   // uses these so its group creations do not share the 5/24h per-account
   // budget with b01.spec.ts (see docs/DEPLOYMENT.md §5 / spec headers).

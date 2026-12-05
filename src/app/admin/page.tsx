@@ -167,12 +167,40 @@ export default async function AdminPage() {
               <dt className="text-muted">بلاغات مفتوحة</dt>
               <dd className="text-xl font-bold" dir="ltr">{openReports}</dd>
             </div>
+            <div>
+              <dt className="text-muted">مشاهدات مجموعات (قمع)</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.funnelGroupViews}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">نوايا انضمام (قمع)</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.funnelJoinIntents}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">بدء مصادقة (قمع)</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.funnelAuthStarted}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">إكمال مصادقة (قمع)</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.funnelAuthCompleted}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">حجوزات مكتملة (قمع)</dt>
+              <dd className="text-xl font-bold" dir="ltr">{summary.funnelReservationsCompleted}</dd>
+            </div>
           </dl>
         )}
+        <p className="text-muted">
+          أعداد القمع تحافظ على الخصوصية: أحداث بلا بيانات شخصية (اسم الحدث +
+          المجموعة فقط؛ الفاعل باسم مستعار). اكتمال الحجز يُقاس من حدث
+          `reservation_created` على الخادم، لا من العميل.
+        </p>
         <p>
           <Link href="/admin/reports" className="btn btn-secondary">
             قائمة بلاغات الإساءة
             {openReports !== null ? ` (${openReports} مفتوحة)` : ""}
+          </Link>{" "}
+          <Link href="/admin/console" className="btn btn-secondary">
+            وحدة تحكم المؤسس
           </Link>
         </p>
       </section>

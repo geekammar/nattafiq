@@ -188,11 +188,21 @@ describe("B01 command schemas", () => {
 
   it("quantity and accept-offer schemas enforce the current offer + terms", () => {
     expect(
-      quantityPatchSchema.safeParse({ quantity: 0, offerVersionId: UUID }).success,
+      quantityPatchSchema.safeParse({ quantity: 0, offerVersionId: UUID, amendmentConsent: true })
+        .success,
     ).toBe(false);
+    // ADR-004: a valid amendment carries explicit consent.
+    expect(
+      quantityPatchSchema.safeParse({ quantity: 2, offerVersionId: UUID, amendmentConsent: true })
+        .success,
+    ).toBe(true);
     expect(
       quantityPatchSchema.safeParse({ quantity: 2, offerVersionId: UUID }).success,
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      quantityPatchSchema.safeParse({ quantity: 2, offerVersionId: UUID, amendmentConsent: false })
+        .success,
+    ).toBe(false);
     expect(
       acceptOfferSchema.safeParse({ offerVersionId: UUID, acceptedTerms: false }).success,
     ).toBe(false);

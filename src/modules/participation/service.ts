@@ -22,6 +22,7 @@ import type { PoolClient } from "pg";
 import type { z } from "zod";
 import {
   joinResponseSchema,
+  membershipDtoSchema,
   myParticipationSummarySchema,
   participationDtoSchema,
   rosterItemSchema,
@@ -32,6 +33,7 @@ import {
   type promoteParticipationSchema,
   type quantityPatchSchema,
   type rejectParticipationSchema,
+  type revokeMembershipSchema,
 } from "@/shared/contracts";
 import type { ParticipationDto, RosterItem } from "@/modules/groups/service";
 import { ApiError } from "@/shared/errors";
@@ -49,6 +51,11 @@ import { checkRateLimit, RATE_LIMITS } from "@/infra/rate-limit";
 import { decryptContact } from "@/infra/crypto/contacts";
 import { requireVerifiedActor, type Actor } from "@/infra/auth/adapter";
 import {
+  createNotificationInTx,
+  notifyGroupMembersInTx,
+} from "@/modules/notifications/service";
+import { groupDeepLink, reservationDeepLink } from "@/modules/notifications/index";
+import {
   assertGroupWritable,
   checkRevision,
   expireGroupIfDue,
@@ -63,12 +70,15 @@ import {
   type OfferRow,
   type ParticipationRow,
 } from "@/modules/groups/service";
+import { requireActiveMembership } from "@/modules/groups/access";
 import { capacityDecision } from "./index";
 
 type JoinBody = z.infer<typeof joinGroupSchema>;
 type JoinResponse = z.infer<typeof joinResponseSchema>;
 type ApproveBody = z.infer<typeof approveParticipationSchema>;
 type RejectBody = z.infer<typeof rejectParticipationSchema>;
+type RevokeMembershipBody = z.infer<typeof revokeMembershipSchema>;
+type MembershipDto = z.infer<typeof membershipDtoSchema>;
 type QuantityBody = z.infer<typeof quantityPatchSchema>;
 type AcceptOfferBody = z.infer<typeof acceptOfferSchema>;
 type PromoteBody = z.infer<typeof promoteParticipationSchema>;
@@ -134,6 +144,34 @@ function totalFor(offer: OfferRow | null, quantity: number): string | null {
     return minorToString(total);
   } catch {
     return null;
+  }
+}
+
+/**
+ * B02c §2 pricing validation — fail closed BEFORE any mutation commits
+ * a reservation. A FINAL offer must have a computable total within the
+ * per-operation cap (src/shared/money.ts computeTotal): a FINAL offer
+ * with no unit price, or a total above MAX_MONEY_MINOR, is rejected
+ * with VALIDATION. Non-FINAL offers have no total, so null is
+ * legitimate there and this is a no-op. The read path (totalFor)
+ * deliberately returns null instead of throwing, so this pre-commit
+ * check is the only thing stopping an invalid FINAL total from ever
+ * being stored as a reservation.
+ */
+function requireReservableTotal(offer: OfferRow, quantity: number): void {
+  if (offer.pricing_kind !== "FINAL") return;
+  try {
+    const total = computeTotal(quantity, {
+      unitPriceMinor: offer.unit_price_minor === null ? null : BigInt(offer.unit_price_minor),
+      extraPerUnitMinor: BigInt(offer.extra_per_unit_minor),
+      extraPerParticipantMinor: BigInt(offer.extra_per_participant_minor),
+    });
+    if (total === null) {
+      throw new ApiError("VALIDATION", "A FINAL offer must have a unit price");
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError("VALIDATION", "The total exceeds the allowed per-operation cap");
   }
 }
 
@@ -210,6 +248,17 @@ async function maybeThresholdReached(
       eventName: "threshold_reached",
       dedupeKey: `threshold_reached:${group.id}`,
       safeProperties: { minUnits: group.min_units, reservedUnits: reservedAfter },
+    });
+    // Outbox (same transaction): the organizer and every reserved
+    // member get one MINIMUM_REACHED notification. Dedupe key is per
+    // user + group, so a replayed command notifies nobody twice.
+    await notifyGroupMembersInTx(client, {
+      groupId: group.id,
+      eventType: "MINIMUM_REACHED",
+      entityId: group.id,
+      deepLink: groupDeepLink(group.public_slug),
+      recipientStates: ["RESERVED", "CONFIRMED"],
+      includeOrganizer: true,
     });
   }
 }
@@ -315,6 +364,9 @@ export async function joinGroup(
     if (!offer || offer.id !== body.offerVersionId) {
       throw new ApiError("STALE_OFFER", "The offer has changed — refresh and retry");
     }
+    // §2: a FINAL total that is missing or over the cap is rejected
+    // before any join / re-join / quantity-change mutation commits.
+    requireReservableTotal(offer, body.quantity);
     await storeUserContact(client, actorId, body.contactPrivate);
 
     const reservedBefore = await reservedUnits(client, groupId, group.current_offer_version_id);
@@ -342,13 +394,14 @@ export async function joinGroup(
         part = existing;
       } else {
         // Quantity change on an active participation, with the same
-        // per-state rules as updateQuantity:
+        // per-state rules as updateQuantity (ADR-004):
         //  - INTERESTED: store the quantity, no capacity check.
         //  - RESERVED: whole-quantity re-check (else CAPACITY_FULL, or
-        //    WAITLISTED when waitlistIfFull was requested); a changed
-        //    quantity clears the acceptance — no silent re-confirmation,
-        //    the participant must re-accept via accept-offer. State
-        //    stays RESERVED (see acceptOffer).
+        //    WAITLISTED when waitlistIfFull was requested); the join
+        //    body carries acceptedTerms: true — explicit consent to the
+        //    amended quantity and total on the current offer — so the
+        //    acceptance is PRESERVED (renewed) at the new quantity.
+        //    State stays RESERVED (see acceptOffer).
         //  - WAITLISTED: store the quantity, stay waitlisted; the
         //    waitlisted_at timestamp (FIFO position) is kept.
         if (existing.state === "INTERESTED") {
@@ -370,12 +423,16 @@ export async function joinGroup(
             body.waitlistIfFull ?? false,
           );
           if (outcome === "RESERVED") {
+            // ADR-004: the join carries acceptedTerms: true — explicit
+            // consent to the amended quantity and total on the current
+            // offer — so the acceptance is preserved (renewed) at the
+            // new quantity instead of being cleared.
             await client.query(
               `UPDATE participations
-                  SET quantity = $2, accepted_offer_version_id = NULL, accepted_at = NULL,
-                      updated_at = $3
+                  SET quantity = $2, accepted_offer_version_id = $3, accepted_at = $4,
+                      updated_at = $4
                 WHERE id = $1`,
-              [existing.id, body.quantity, locked.now],
+              [existing.id, body.quantity, group.current_offer_version_id, locked.now],
             );
           } else if (outcome === "WAITLISTED") {
             await client.query(
@@ -548,6 +605,9 @@ export async function approveParticipation(
     const { offer } = await fetchCurrentOffer(client, group);
     if (!offer) throw new ApiError("INVALID_STATE", "Group has no offer");
 
+    // §2: approving a PENDING_APPROVAL reserves it — reject a missing
+    // or over-cap FINAL total before the reservation commits.
+    requireReservableTotal(offer, part.quantity);
     const reservedBefore = await reservedUnits(client, groupId, group.current_offer_version_id);
     let newState: "RESERVED" | "INTERESTED" | "WAITLISTED";
     if (offer.pricing_kind !== "FINAL") {
@@ -603,6 +663,17 @@ export async function approveParticipation(
         safeProperties: { quantity: part.quantity },
       });
     }
+    // Outbox (same transaction): the approved member is notified once.
+    // Dedupe key is per user + participation, so a replayed approve
+    // notifies nobody twice.
+    await createNotificationInTx(client, {
+      userId: part.user_id,
+      eventType: "MEMBERSHIP_APPROVED",
+      entityId: part.id,
+      groupId,
+      participationId: part.id,
+      deepLink: groupDeepLink(group.public_slug),
+    });
     await writeAudit(client, {
       groupId,
       actorId,
@@ -683,8 +754,292 @@ export async function rejectParticipation(
   });
 }
 
+/* ------------------------------------------- membership revocation */
+
+/**
+ * Revoke a member's membership (B02c §5, ADR-005) — the explicit,
+ * authorized membership management operation. Owner-only, under the
+ * group lock, idempotent by key and by outcome.
+ *
+ * WHY REVOCATION, NOT A NEW SUSPENSION STATE: revocation + re-admission
+ * (fresh invitation for private groups, re-join for public ones) already
+ * covers temporary removal, and account suspension + group suspension
+ * cover the temporary axes. A SUSPENDED membership state would be
+ * redundant — every gate would treat it exactly like REVOKED for
+ * current-offer access. The decision is documented in ADR-005.
+ *
+ * EFFECT: membership PENDING/APPROVED -> REVOKED (revoked_at stamped;
+ * the row and its audit history are NEVER deleted). A live
+ * participation (PENDING_APPROVAL / INTERESTED / RESERVED / WAITLISTED
+ * / CONFIRMED) is cancelled with it — otherwise a revoked member's
+ * reservation would keep consuming capacity and could be executed
+ * into an order they can no longer see. Live confirmations are
+ * invalidated (history preserved, invalidated_at set), exactly as a
+ * withdrawal does. The member is notified (MEMBERSHIP_REVOKED).
+ *
+ * POST-EXECUTION GUARD (rules 4–5): revocation is REFUSED (CONFLICT,
+ * nothing changes) while the member is part of an executed order or
+ * holds a live payment obligation / open dispute — an ORDERED
+ * participation, any fulfillment item, any non-VOIDED payment record,
+ * a live confirmation in an EXECUTED round, or an OPEN/REVIEWING
+ * abuse report on the group. Revocation must never silently erase an
+ * executed order, a payment obligation or a receipt dispute, and an
+ * organizer must not be able to cut an executed member out after the
+ * fact. A member in that position can only leave the group through
+ * the fulfillment / payment-dispute flows, never through revocation.
+ *
+ * NOT a commercial write: no assertGroupWritable — revocation stays
+ * available while the group is suspended (suspension blocks
+ * commercial writes, not membership moderation). It is also allowed
+ * in any lifecycle: a terminal group keeps its membership history,
+ * and revoking a member of a cancelled group is a no-op on access
+ * but still a recorded, audited moderation act. The organizer cannot
+ * revoke their own membership. Re-admission after revocation is a
+ * fresh invitation (private) or re-join (public); redeemInvitation
+ * accepts a CANCELLED participation row for exactly that path.
+ */
+export async function revokeMembership(
+  actor: Actor,
+  groupId: string,
+  targetUserId: string,
+  body: RevokeMembershipBody,
+  key: string,
+): Promise<MembershipDto> {
+  const verified = requireVerifiedActor(actor);
+  const actorId = verified.userId as string;
+  await expireGroupIfDue(groupId);
+  const requestHash = canonicalBodyHash({ ...body, targetUserId });
+  return withGroupLockChecked(groupId, async (client, locked) => {
+    const group = (await fetchGroupRow(client, groupId)) as GroupRow;
+    requireOwner(group, verified);
+    const idem = await checkIdempotency(client, {
+      actorId,
+      command: `memberships.revoke:${groupId}:${targetUserId}`,
+      key,
+      requestHash,
+    });
+    if (idem.kind === "replay" && idem.resultResourceId) {
+      const replayed = await client.query<{
+        status: string;
+        revoked_at: Date | null;
+      }>(
+        `SELECT status, revoked_at FROM group_memberships WHERE id = $1`,
+        [idem.resultResourceId],
+      );
+      const row = replayed.rows[0];
+      if (row) {
+        const partRes = await client.query<{ state: string }>(
+          `SELECT state FROM participations WHERE group_id = $1 AND user_id = $2`,
+          [groupId, targetUserId],
+        );
+        return membershipDtoSchema.parse({
+          groupId,
+          userId: targetUserId,
+          status: row.status,
+          revokedAt: row.revoked_at?.toISOString() ?? null,
+          participationState: partRes.rows[0]?.state ?? null,
+        });
+      }
+    }
+    checkRevision(group, body.expectedRevision);
+    if (targetUserId === group.owner_id) {
+      throw new ApiError("CONFLICT", "The organizer cannot revoke their own membership");
+    }
+    const membershipRes = await client.query<{
+      id: string;
+      status: string;
+      revoked_at: Date | null;
+    }>(
+      `SELECT id, status, revoked_at FROM group_memberships
+        WHERE group_id = $1 AND user_id = $2 FOR UPDATE`,
+      [groupId, targetUserId],
+    );
+    const membership = membershipRes.rows[0];
+    if (!membership) {
+      throw new ApiError("NOT_FOUND", "Membership not found");
+    }
+    const partRes = await client.query<ParticipationRow>(
+      `SELECT ${PARTICIPATION_COLUMNS} FROM participations
+        WHERE group_id = $1 AND user_id = $2 FOR UPDATE`,
+      [groupId, targetUserId],
+    );
+    const part = partRes.rows[0] ?? null;
+    // Already revoked: idempotent by outcome — return the current
+    // state (and record the key, so a replay is consistent).
+    if (membership.status === "REVOKED") {
+      await recordIdempotency(client, {
+        actorId,
+        command: `memberships.revoke:${groupId}:${targetUserId}`,
+        key,
+        requestHash,
+        resultCode: "200",
+        resultResourceId: membership.id,
+      });
+      return membershipDtoSchema.parse({
+        groupId,
+        userId: targetUserId,
+        status: "REVOKED",
+        revokedAt: membership.revoked_at?.toISOString() ?? null,
+        participationState: part?.state ?? null,
+      });
+    }
+    if (membership.status !== "APPROVED" && membership.status !== "PENDING") {
+      throw new ApiError("INVALID_STATE", "Membership cannot be revoked in its current state");
+    }
+
+    // Post-execution guard — every check re-reads live rows under the
+    // group lock; a refusal changes nothing.
+    const guardChecks: Array<{ sql: string; label: string }> = [
+      {
+        sql: `SELECT 1 FROM participations WHERE group_id = $1 AND user_id = $2 AND state = 'ORDERED'`,
+        label: "the member is part of an executed order",
+      },
+      {
+        sql: `SELECT 1 FROM fulfillment_items fi
+                JOIN participations p ON p.id = fi.participation_id
+               WHERE p.group_id = $1 AND p.user_id = $2`,
+        label: "the member has a fulfillment item in an executed order",
+      },
+      {
+        sql: `SELECT 1 FROM external_payment_records r
+                JOIN participations p ON p.id = r.participation_id
+               WHERE p.group_id = $1 AND p.user_id = $2 AND r.state <> 'VOIDED'`,
+        label: "the member has a live payment record",
+      },
+      {
+        sql: `SELECT 1 FROM confirmations c
+                JOIN confirmation_rounds r ON r.id = c.round_id
+                JOIN participations p ON p.id = c.participation_id
+               WHERE c.group_id = $1 AND p.user_id = $2
+                 AND c.invalidated_at IS NULL AND r.status = 'EXECUTED'`,
+        label: "the member has a live confirmation in an executed round",
+      },
+      {
+        sql: `SELECT 1 FROM abuse_reports
+               WHERE group_id = $1 AND reporter_id = $2
+                 AND state IN ('OPEN', 'REVIEWING')`,
+        label: "the member has an open abuse report on this group",
+      },
+    ];
+    for (const check of guardChecks) {
+      const hit = await client.query(check.sql, [groupId, targetUserId]);
+      if (hit.rows.length > 0) {
+        throw new ApiError(
+          "CONFLICT",
+          `Membership cannot be revoked while ${check.label}`,
+        );
+      }
+    }
+
+    const participationBefore = part?.state ?? null;
+    const liveParticipation =
+      part &&
+      ["PENDING_APPROVAL", "INTERESTED", "RESERVED", "WAITLISTED", "CONFIRMED"].includes(
+        part.state,
+      )
+        ? part
+        : null;
+    await client.query(
+      `UPDATE group_memberships SET status = 'REVOKED', revoked_at = $3, updated_at = $3
+        WHERE group_id = $1 AND user_id = $2`,
+      [groupId, targetUserId, locked.now],
+    );
+    if (liveParticipation) {
+      await client.query(
+        `UPDATE participations
+            SET state = 'CANCELLED', accepted_offer_version_id = NULL, accepted_at = NULL,
+                waitlisted_at = NULL, updated_at = $2
+          WHERE id = $1`,
+        [liveParticipation.id, locked.now],
+      );
+      // A cancelled live participation must never execute from a stale
+      // confirmation: invalidate it (history preserved).
+      await client.query(
+        `UPDATE confirmations SET invalidated_at = $2
+          WHERE participation_id = $1 AND invalidated_at IS NULL`,
+        [liveParticipation.id, locked.now],
+      );
+    }
+    await writeAudit(client, {
+      groupId,
+      actorId,
+      action: "membership_revoked",
+      entityType: "membership",
+      entityId: membership.id,
+      safeBefore: { status: membership.status, participationState: participationBefore },
+      safeAfter: {
+        status: "REVOKED",
+        participationState: liveParticipation ? "CANCELLED" : participationBefore,
+        reason: body.reason,
+      },
+    });
+    await writeProductEvent(client, {
+      groupId,
+      pseudonymousActor: pseudonymousActorId(actorId),
+      eventName: "membership_revoked",
+      // No stable dedupe key: the transition itself is the event, and
+      // the idempotency replay branch above returns before any side
+      // effect, so a replayed command can never emit twice.
+      dedupeKey: null,
+      safeProperties: { participationCancelled: liveParticipation !== null },
+    });
+    // The revoked member is told, not silently cut off: the deep link
+    // goes to their own reservations (own history survives revocation).
+    await createNotificationInTx(client, {
+      userId: targetUserId,
+      eventType: "MEMBERSHIP_REVOKED",
+      entityId: groupId,
+      groupId,
+      participationId: part?.id ?? null,
+      deepLink: part ? reservationDeepLink(part.id) : "/my-reservations",
+    });
+    await recordIdempotency(client, {
+      actorId,
+      command: `memberships.revoke:${groupId}:${targetUserId}`,
+      key,
+      requestHash,
+      resultCode: "200",
+      resultResourceId: membership.id,
+    });
+    const updatedPart = part
+      ? await fetchParticipationRow(client, part.id)
+      : null;
+    return membershipDtoSchema.parse({
+      groupId,
+      userId: targetUserId,
+      status: "REVOKED",
+      revokedAt: locked.now.toISOString(),
+      participationState: updatedPart?.state ?? null,
+    });
+  });
+}
+
 /* ------------------------------------------------- quantity / accept */
 
+/**
+ * Quantity amendment (B02 integrated repair, ADR-004) — SUPERSEDES the
+ * old B01 rule that a quantity change silently cleared acceptance.
+ *
+ * Single explicit step: the participant consents to the amended
+ * quantity AND the server-recalculated total on the CURRENT offer
+ * version (offerVersionId + amendmentConsent: true, both enforced
+ * here and by the route schema — never UI-only). With consent, a
+ * RESERVED participation keeps (renews) its acceptance on the current
+ * offer at the new quantity, and its units keep counting in group
+ * progress via reservedUnits(). Money is recalculated server-side.
+ *
+ *  - INTERESTED / WAITLISTED: quantity is stored, state and FIFO
+ *    position are kept; they never become reservations implicitly.
+ *  - An unaccepted offer is never restored without this consent.
+ *  - A failed amendment changes nothing: every validation runs
+ *    before any UPDATE, inside the group-locked transaction.
+ *  - CONFIRMED participations live in CONFIRMING groups, so the
+ *    COLLECTING-only rule rejects them in the normal flow; if a live
+ *    final confirmation exists anyway (inconsistent state), it is
+ *    invalidated here and the participation demotes to RESERVED —
+ *    an obsolete final confirmation is never preserved after a
+ *    quantity or agreement change.
+ */
 export async function updateQuantity(
   actor: Actor,
   participationId: string,
@@ -702,6 +1057,11 @@ export async function updateQuantity(
     if (!part || part.user_id !== actorId) {
       throw new ApiError("NOT_FOUND", "Participation not found");
     }
+    // B02c §5 rule 7: membership is rechecked on every protected
+    // action, inside the lock, BEFORE the idempotency replay — a
+    // replay after revocation is refused, never served from the old
+    // result.
+    await requireActiveMembership(client, groupId, actorId);
     const idem = await checkIdempotency(client, {
       actorId,
       command: `participations.quantity:${participationId}`,
@@ -719,6 +1079,14 @@ export async function updateQuantity(
     if (body.offerVersionId !== group.current_offer_version_id) {
       throw new ApiError("STALE_OFFER", "The offer has changed — refresh and retry");
     }
+    // Explicit amendment consent is a server-side requirement, not a
+    // UI checkbox: the route schema enforces amendmentConsent: true,
+    // and this check fails closed for any direct caller that omits it.
+    if (
+      (body as { amendmentConsent?: unknown }).amendmentConsent !== true
+    ) {
+      throw new ApiError("VALIDATION", "Amendment consent is required");
+    }
     if (part.quantity === body.quantity) {
       await recordIdempotency(client, {
         actorId,
@@ -730,13 +1098,42 @@ export async function updateQuantity(
       });
       return buildParticipationDto(client, part);
     }
-    if (part.state === "INTERESTED") {
-      // Store the quantity; no capacity is consumed.
+    const { offer } = await fetchCurrentOffer(client, group);
+    if (!offer) throw new ApiError("STALE_OFFER", "The offer has changed — refresh and retry");
+    // §2: a null total on a FINAL offer is not a valid amendment, and
+    // an over-cap amended total is rejected before any UPDATE commits.
+    requireReservableTotal(offer, body.quantity);
+    // Defensive invariant: never preserve an obsolete final
+    // confirmation after a quantity change. History is preserved —
+    // confirmations are stamped invalidated_at, never deleted.
+    const liveConfirmation = await client.query<{ id: string }>(
+      `SELECT id FROM confirmations WHERE participation_id = $1 AND invalidated_at IS NULL`,
+      [part.id],
+    );
+    const hadLiveConfirmation = liveConfirmation.rows.length > 0;
+    if (hadLiveConfirmation) {
+      await client.query(
+        `UPDATE confirmations SET invalidated_at = $2
+          WHERE participation_id = $1 AND invalidated_at IS NULL`,
+        [part.id, locked.now],
+      );
+    }
+    // A CONFIRMED participation in a COLLECTING group is inconsistent
+    // (reopen / round expiry demote CONFIRMED → RESERVED); after the
+    // invalidation above it amends as RESERVED.
+    const effectiveState = part.state === "CONFIRMED" ? "RESERVED" : part.state;
+    const acceptedOfferBefore = part.accepted_offer_version_id
+      ? await fetchOfferRow(client, part.accepted_offer_version_id)
+      : null;
+    const totalBefore = totalFor(acceptedOfferBefore ?? offer, part.quantity);
+    if (effectiveState === "INTERESTED") {
+      // Store the quantity; no capacity is consumed and no acceptance
+      // is created — interest never becomes a reservation implicitly.
       await client.query(
         `UPDATE participations SET quantity = $2, updated_at = $3 WHERE id = $1`,
         [part.id, body.quantity, locked.now],
       );
-    } else if (part.state === "RESERVED") {
+    } else if (effectiveState === "RESERVED") {
       const reservedBefore = await reservedUnits(client, groupId, group.current_offer_version_id);
       const ownExisting =
         part.accepted_offer_version_id === group.current_offer_version_id ? part.quantity : 0;
@@ -750,17 +1147,31 @@ export async function updateQuantity(
       if (decision === "CAPACITY_FULL") {
         throw new ApiError("CAPACITY_FULL", "Not enough capacity for the requested quantity");
       }
-      // The quantity changed after acceptance: clear the acceptance —
-      // no silent re-confirmation. The participant must re-accept via
-      // accept-offer. State stays RESERVED (see acceptOffer).
+      // Amendment with explicit consent on the current FINAL offer:
+      // the acceptance is PRESERVED (renewed) at the amended
+      // quantity — the participant consented to the new quantity and
+      // the server-recalculated total. A non-FINAL offer has no
+      // acceptance to preserve, so the stored acceptance is kept
+      // exactly as it was.
+      const acceptsNow = offer.pricing_kind === "FINAL";
       await client.query(
         `UPDATE participations
-            SET quantity = $2, accepted_offer_version_id = NULL, accepted_at = NULL, updated_at = $3
+            SET state = 'RESERVED', quantity = $2,
+                accepted_offer_version_id = $3, accepted_at = $4, updated_at = $5
           WHERE id = $1`,
-        [part.id, body.quantity, locked.now],
+        [
+          part.id,
+          body.quantity,
+          acceptsNow ? group.current_offer_version_id : part.accepted_offer_version_id,
+          acceptsNow ? locked.now : part.accepted_at,
+          locked.now,
+        ],
       );
-    } else if (part.state === "WAITLISTED") {
+      const reservedAfter = await reservedUnits(client, groupId, group.current_offer_version_id);
+      await maybeThresholdReached(client, group, reservedBefore, reservedAfter, actorId);
+    } else if (effectiveState === "WAITLISTED") {
       // Store the quantity; stay waitlisted (FIFO position is kept).
+      // A waitlisted quantity never becomes a reservation implicitly.
       await client.query(
         `UPDATE participations SET quantity = $2, updated_at = $3 WHERE id = $1`,
         [part.id, body.quantity, locked.now],
@@ -768,14 +1179,27 @@ export async function updateQuantity(
     } else {
       throw new ApiError("INVALID_STATE", "Quantity cannot change in the current state");
     }
+    const updated = (await fetchParticipationRow(client, part.id)) as ParticipationRow;
     await writeAudit(client, {
       groupId,
       actorId,
-      action: "participation_quantity_updated",
+      action: "participation_quantity_amended",
       entityType: "participation",
       entityId: part.id,
-      safeBefore: { quantity: part.quantity },
-      safeAfter: { quantity: body.quantity },
+      safeBefore: {
+        state: part.state,
+        quantity: part.quantity,
+        acceptedOfferVersionId: part.accepted_offer_version_id,
+        totalMinor: totalBefore,
+      },
+      safeAfter: {
+        state: updated.state,
+        quantity: updated.quantity,
+        acceptedOfferVersionId: updated.accepted_offer_version_id,
+        totalMinor: totalFor(offer, updated.quantity),
+        amendmentConsent: true,
+        confirmationInvalidated: hadLiveConfirmation,
+      },
     });
     await recordIdempotency(client, {
       actorId,
@@ -785,7 +1209,6 @@ export async function updateQuantity(
       resultCode: "200",
       resultResourceId: part.id,
     });
-    const updated = (await fetchParticipationRow(client, part.id)) as ParticipationRow;
     return buildParticipationDto(client, updated);
   });
 }
@@ -807,6 +1230,9 @@ export async function acceptOffer(
     if (!part || part.user_id !== actorId) {
       throw new ApiError("NOT_FOUND", "Participation not found");
     }
+    // B02c §5 rule 7: membership recheck, inside the lock, before the
+    // idempotency replay (see updateQuantity).
+    await requireActiveMembership(client, groupId, actorId);
     const idem = await checkIdempotency(client, {
       actorId,
       command: `participations.acceptOffer:${participationId}`,
@@ -938,6 +1364,17 @@ export async function withdrawParticipation(
         WHERE id = $1`,
       [part.id, locked.now],
     );
+    // B02: withdrawing a CONFIRMED participation invalidates its live
+    // confirmation (history preserved, invalidated_at set) so the
+    // confirmed count drops with the withdrawal — a withdrawn member
+    // can never be executed from a stale confirmation.
+    if (part.state === "CONFIRMED") {
+      await client.query(
+        `UPDATE confirmations SET invalidated_at = $2
+          WHERE participation_id = $1 AND invalidated_at IS NULL`,
+        [part.id, locked.now],
+      );
+    }
     if (wasReserved) {
       await writeProductEvent(client, {
         groupId,
@@ -1004,6 +1441,11 @@ export async function promoteParticipation(
     if (part.state !== "WAITLISTED") {
       throw new ApiError("INVALID_STATE", "Only a waitlisted participation can be promoted");
     }
+    // §2: promotion reserves the waitlisted quantity under the current
+    // offer — reject a missing or over-cap FINAL total before it commits.
+    const { offer } = await fetchCurrentOffer(client, group);
+    if (!offer) throw new ApiError("INVALID_STATE", "Group has no offer");
+    requireReservableTotal(offer, part.quantity);
     // FIFO: an earlier waitlisted request must be promoted first. Any
     // earlier WAITLISTED row — earlier waitlisted_at, or the same
     // timestamp with a smaller id — blocks this promotion.
@@ -1047,6 +1489,15 @@ export async function promoteParticipation(
       reservedAfter,
       actorId,
     );
+    // Outbox (same transaction): the promoted member is notified once.
+    await createNotificationInTx(client, {
+      userId: part.user_id,
+      eventType: "WAITLIST_PROMOTED",
+      entityId: part.id,
+      groupId,
+      participationId: part.id,
+      deepLink: reservationDeepLink(part.id),
+    });
     await writeAudit(client, {
       groupId,
       actorId,
@@ -1189,6 +1640,35 @@ export async function getMyParticipation(
   }
 }
 
+/** The actor's OWN participation in one group, if any — the row the
+ *  group page renders as the "your current reservation" card on fresh
+ *  load (B02 repair, workstream 4). Returns null when the actor holds
+ *  no participation in the group; never another participant's row.
+ *  Callers pass only verified, non-suspended actors — guests and
+ *  suspended accounts get no participation, so they never reach here. */
+export async function getMyParticipationForGroup(
+  actor: Actor,
+  groupId: string,
+): Promise<ParticipationDto | null> {
+  const verified = requireVerifiedActor(actor);
+  const actorId = verified.userId as string;
+  const pool = getPool();
+  const client = await pool.connect();
+  try {
+    const res = await client.query<ParticipationRow>(
+      `SELECT id, group_id, user_id, state, quantity, accepted_offer_version_id,
+              accepted_at, waitlisted_at, created_at, updated_at
+         FROM participations WHERE group_id = $1 AND user_id = $2 LIMIT 1`,
+      [groupId, actorId],
+    );
+    const part = res.rows[0] ?? null;
+    if (!part) return null;
+    return buildParticipationDto(client, part);
+  } finally {
+    client.release();
+  }
+}
+
 /** The actor's OWN participations, newest first (max 50). Read-only,
  *  filtered by actor — never another participant's rows. The current
  *  offer version id rides along so the UI can flag "a new offer needs
@@ -1216,7 +1696,8 @@ export async function listMyParticipations(actor: Actor): Promise<MyParticipatio
        FROM participations p
        JOIN groups g ON g.id = p.group_id
        LEFT JOIN offer_versions o
-         ON o.group_id = g.id AND o.id = g.current_offer_version_id
+         ON o.group_id = g.id
+        AND o.id = COALESCE(p.accepted_offer_version_id, g.current_offer_version_id)
       WHERE p.user_id = $1
       ORDER BY p.created_at DESC
       LIMIT 50`,
