@@ -687,9 +687,16 @@ export async function listMyGroups(
       `SELECT g.id, g.public_slug, g.owner_id, g.lifecycle, g.moderation, g.min_units,
               g.collection_deadline, g.confirmation_deadline, g.updated_at, g.created_at,
               o.title AS offer_title,
-              (SELECT COALESCE(SUM(p.quantity), 0) FROM participations p
-                WHERE p.group_id = g.id AND p.state IN ('RESERVED', 'CONFIRMED')
-                  AND p.accepted_offer_version_id = g.current_offer_version_id) AS reserved_units,
+              -- B02 final closure (§4): after execution the live
+              -- reservation count reads 0 (participations are ORDERED /
+              -- NOT_SELECTED), so fall back to the frozen executed
+              -- order total — the authoritative historical quantity.
+              (SELECT COALESCE(
+                 NULLIF((SELECT COALESCE(SUM(p.quantity), 0) FROM participations p
+                   WHERE p.group_id = g.id AND p.state IN ('RESERVED', 'CONFIRMED')
+                     AND p.accepted_offer_version_id = g.current_offer_version_id), 0),
+                 (SELECT o2.quantity_total FROM fulfillment_orders o2 WHERE o2.group_id = g.id),
+                 0)) AS reserved_units,
               (SELECT p2.state FROM participations p2
                 WHERE p2.group_id = g.id AND p2.user_id = $1 LIMIT 1) AS my_state
          FROM groups g

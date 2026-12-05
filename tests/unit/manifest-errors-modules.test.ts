@@ -20,15 +20,15 @@ describe("error envelope", () => {
 });
 
 describe("endpoint manifest", () => {
-  it("has healthz + all 27 B01 endpoints + all 23 B02 endpoints implemented", () => {
+  it("has healthz + all 27 B01 endpoints + all 25 B02 endpoints implemented", () => {
     const implemented = ENDPOINT_MANIFEST.filter((e) => e.status === "IMPLEMENTED");
-    expect(implemented).toHaveLength(51);
+    expect(implemented).toHaveLength(53);
     expect(implemented.filter((e) => e.batch === "B01")).toHaveLength(27);
     expect(implemented.filter((e) => e.batch === "B00")).toHaveLength(1);
-    expect(implemented.filter((e) => e.batch === "B02")).toHaveLength(23);
+    expect(implemented.filter((e) => e.batch === "B02")).toHaveLength(25);
     expect(implemented.find((e) => e.method === "GET" && e.path === "/healthz")).toBeDefined();
     const b02 = ENDPOINT_MANIFEST.filter((e) => e.batch === "B02");
-    expect(b02.length).toBe(23);
+    expect(b02.length).toBe(25);
     expect(b02.every((e) => e.status === "IMPLEMENTED")).toBe(true);
     expect(ENDPOINT_MANIFEST.filter((e) => e.status === "NOT_IMPLEMENTED")).toHaveLength(0);
   });

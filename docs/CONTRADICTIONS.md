@@ -290,3 +290,35 @@ that wins. Nothing here is silently resolved. The source documents in
   Source docs are not edited.
 - **Wins:** Founder-authorized integrated repair (2026-12-02); live
   acceptance defect 4; coordinator integration decision.
+
+## C19 — Historical agreement reads are additive B02 endpoints over existing immutable records; no schema change
+
+- **Conflict:** The focused security review (2026-12-05) recorded a
+  MEDIUM FAIL: there is no read path for historical agreements — only
+  the current offer is returned, `GET /groups/:id/offers` is
+  POST-only, and `getConfirmationStatus` returns only the open round.
+  Technical Design §5 defines no history endpoint, so adding one is
+  an additive contract change.
+- **Resolution:** Add two additive B02 endpoints following the C14/C16
+  precedent (additive endpoint, documented as such; no existing
+  contract altered): `GET /groups/:id/history` (role-scoped like
+  `GET /groups/:id` — owner gets per-participant records, approved
+  member gets only their own confirmations, anyone on a published
+  public group gets the aggregate history, otherwise neutral 404) and
+  `GET /me/history` (the caller's own agreement records only, cursor
+  paginated). No migration was needed: the records already exist and
+  are immutable by design — offer_versions (0003 trigger),
+  confirmation_rounds + confirmations (never deleted, invalidated_at
+  stamps superseded rows), fulfillment_orders + fulfillment_items
+  (frozen snapshots at execution). The same workstream fixes the
+  misleading zero reservation counts on ORDERED / terminal groups:
+  group detail, public DTO, and my-groups summaries now fall back to
+  the executed order's frozen quantity_total (and item count) once a
+  group is executed, because live RESERVED/CONFIRMED counts read 0
+  after participations move to ORDERED / NOT_SELECTED. No payment
+  instructions, private contact, or invitation tokens appear in any
+  history DTO; the order's externalReference is owner-only. Source
+  docs are not edited.
+- **Wins:** Founder-authorized B02 final closure (2026-12-05), §4;
+  focused security review MEDIUM FAIL 2; live-acceptance requirement
+  for accurate historical quantities on ordered/completed groups.

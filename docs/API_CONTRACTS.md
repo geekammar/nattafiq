@@ -14,7 +14,11 @@ founder-console endpoints are B02 additive contract entries (not in
 Technical Design §5) — see C16; they were flipped to IMPLEMENTED at the
 B02 integration (2026-11-30) once the workstream routes existed. The 15
 B02 endpoints from Technical Design §5 plus these 8 additive entries make
-23 B02 entries in total, all implemented. Web Push DELIVERY itself is
+23 B02 entries in total, all implemented. The B02 final closure (§4,
+2026-12-05) adds 2 more additive B02 entries — the group-history and
+my-history reads (see C19) — making 25 B02 entries in total, all
+implemented. They are read-only views over the existing immutable
+records and needed no schema change. Web Push DELIVERY itself is
 PENDING (no VAPID keys, no push sender wired — see
 docs/b02-notifications-web-push.md); only the subscription-storage and
 opt-in endpoints are implemented.
@@ -91,6 +95,8 @@ JSON, `bigint` on the server. No floats.
 | POST /push-subscriptions | U | Create opt-in Web Push (VAPID) subscription for the signed-in user; explicit consent, no prompt on page load (additive, C16) | required | modules/notifications | B02 | ✅ IMPLEMENTED |
 | DELETE /push-subscriptions/:id | U | Revoke own Web Push subscription (revoked_at, never a hard delete) (additive, C16) | required | modules/notifications | B02 | ✅ IMPLEMENTED |
 | GET /admin/console | A | Founder console summary: published groups, reservations, final confirmations, executed orders, completed purchases, groups requiring attention, open reports, overdue fulfillment, cohort conversion; MFA + recent re-verification (additive, C16) | n/a | modules/analytics | B02 | ✅ IMPLEMENTED |
+| GET /groups/:id/history | V | Group agreement history: all immutable offer versions, all confirmation rounds, executed order snapshot, caller's own confirmations; owner additionally gets per-participant agreement records; otherwise neutral 404 (additive, C19) | n/a | modules/history | B02 | ✅ IMPLEMENTED |
+| GET /me/history | U | Own agreement history across groups (cursor): own confirmations, own fulfillment item, group-level executed order snapshot; only the caller's own rows (additive, C19) | n/a | modules/history | B02 | ✅ IMPLEMENTED |
 
 ## Offer payload (Technical Design §5)
 

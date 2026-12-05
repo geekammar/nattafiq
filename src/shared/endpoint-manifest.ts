@@ -25,6 +25,15 @@
  * docs/CONTRADICTIONS.md C16. They were flipped to IMPLEMENTED at the
  * B02 integration (2026-11-30) once the workstream routes existed.
  *
+ * B02 final closure (§4, 2026-12-05): the group-history and
+ * my-history endpoints are additive B02 contract entries (not in
+ * Technical Design §5) following the same C14/C16 precedent,
+ * documented in docs/CONTRADICTIONS.md C19. They resolve the focused
+ * security review's MEDIUM FAIL "no read path for historical
+ * agreements" — read-only views over the existing immutable records
+ * (offer_versions, confirmation_rounds, confirmations,
+ * fulfillment_orders/items); no schema change was needed.
+ *
  * Actors: O = group owner, M = participant (self), A = admin (MFA),
  * V = visitor, U = verified account.
  * Idempotency: "required" means an Idempotency-Key header is mandatory
@@ -118,6 +127,15 @@ export const ENDPOINT_MANIFEST: readonly EndpointEntry[] = [
   { method: "POST", path: "/push-subscriptions", actor: "U", purpose: "Create an opt-in Web Push (VAPID) subscription for the signed-in user. Explicit consent; no prompt on page load.", idempotency: "required", ownerModule: "modules/notifications", batch: "B02", status: "IMPLEMENTED" },
   { method: "DELETE", path: "/push-subscriptions/:id", actor: "U", purpose: "Revoke own Web Push subscription (revoked_at, never a hard delete).", idempotency: "required", ownerModule: "modules/notifications", batch: "B02", status: "IMPLEMENTED" },
   { method: "GET", path: "/admin/console", actor: "A", purpose: "Founder console summary: published groups, reservations, final confirmations, executed orders, completed purchases, groups requiring attention, open reports, overdue fulfillment, cohort conversion. MFA + recent re-verification required.", idempotency: "n/a", ownerModule: "modules/analytics", batch: "B02", status: "IMPLEMENTED" },
+  // --- B02 final closure (§4): historical agreement access. Read-only
+  // views over the existing immutable records; no schema change.
+  // Group history is role-scoped like GET /groups/:id (owner = full
+  // + per-participant records; approved member = own confirmations
+  // only; anyone on a published public group = aggregate history;
+  // otherwise neutral 404). My-history is the caller's own records
+  // only, across groups.
+  { method: "GET", path: "/groups/:id/history", actor: "V", purpose: "Group agreement history: all immutable offer versions, all confirmation rounds, executed order snapshot, caller's own confirmations; owner additionally gets per-participant agreement records. No payment instructions, private contact, or invitation tokens; order externalReference is owner-only.", idempotency: "n/a", ownerModule: "modules/history", batch: "B02", status: "IMPLEMENTED" },
+  { method: "GET", path: "/me/history", actor: "U", purpose: "Own agreement history across groups (cursor): own confirmations per group, own fulfillment item (final agreed quantity/total, delivery/receipt outcome), group-level executed order snapshot. Only the caller's own rows, ever.", idempotency: "n/a", ownerModule: "modules/history", batch: "B02", status: "IMPLEMENTED" },
 ] as const;
 
 export const ENDPOINT_COUNT = ENDPOINT_MANIFEST.length;

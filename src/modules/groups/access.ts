@@ -254,6 +254,50 @@ export async function reservedParticipantCount(
   return Number(res.rows[0].n);
 }
 
+/**
+ * Executed-order totals (B02 final closure, §4). Once a group is
+ * executed, its participations move to ORDERED / NOT_SELECTED, so the
+ * live reservation counts above read 0 — a misleading zero on an
+ * ORDERED / FULFILLING / COMPLETED group. The executed order is the
+ * authoritative historical quantity: its frozen quantity_total and
+ * its fulfillment-item count (one item per selected participant).
+ * Returns null when the group was never executed.
+ */
+export async function executedOrderTotals(
+  client: PoolClient,
+  groupId: string,
+): Promise<{ quantityTotal: number; participantCount: number } | null> {
+  const res = await client.query<{ quantity_total: number; n: string }>(
+    `SELECT o.quantity_total, COUNT(fi.id) AS n
+       FROM fulfillment_orders o
+       LEFT JOIN fulfillment_items fi ON fi.order_id = o.id
+      WHERE o.group_id = $1
+      GROUP BY o.id, o.quantity_total`,
+    [groupId],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return { quantityTotal: row.quantity_total, participantCount: Number(row.n) };
+}
+
+/** The units + participant counts a group display shows. Before
+ *  execution these are the live reservation counts; after execution
+ *  they are the frozen order totals (see executedOrderTotals). */
+async function displayCounts(
+  client: PoolClient,
+  groupId: string,
+  currentOfferVersionId: string | null,
+): Promise<{ reservedUnits: number; participantCount: number }> {
+  const order = await executedOrderTotals(client, groupId);
+  if (order) {
+    return { reservedUnits: order.quantityTotal, participantCount: order.participantCount };
+  }
+  return {
+    reservedUnits: await reservedUnits(client, groupId, currentOfferVersionId),
+    participantCount: await reservedParticipantCount(client, groupId, currentOfferVersionId),
+  };
+}
+
 /** Authorized group detail DTO. `now` drives effectiveLifecycle() —
  *  reads derive expiry and never write. */
 export async function buildGroupDetail(
@@ -262,8 +306,7 @@ export async function buildGroupDetail(
   now: Date,
 ): Promise<GroupDetailDto> {
   const { offer, supplier } = await fetchCurrentOffer(client, group);
-  const reserved = await reservedUnits(client, group.id, group.current_offer_version_id);
-  const participantCount = await reservedParticipantCount(
+  const { reservedUnits: reserved, participantCount } = await displayCounts(
     client,
     group.id,
     group.current_offer_version_id,
@@ -317,8 +360,7 @@ export async function buildPublicGroupDto(
   if (!offer) {
     throw new ApiError("NOT_FOUND", "Group not found");
   }
-  const reserved = await reservedUnits(client, group.id, group.current_offer_version_id);
-  const participantCount = await reservedParticipantCount(
+  const { reservedUnits: reserved, participantCount } = await displayCounts(
     client,
     group.id,
     group.current_offer_version_id,
