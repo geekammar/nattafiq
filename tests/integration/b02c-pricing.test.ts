@@ -264,6 +264,15 @@ describe.runIf(hasDb)("B02c pricing validation — exact public totals (real Pos
     const { groupId, offerId } = await pricedGroup(null, "500", "1000");
     const buyer = await freshActor();
     const participationId = randomUUID();
+    // Production invariant: a RESERVED participation always has an
+    // APPROVED membership (join creates both). The §5 membership
+    // recheck in updateQuantity correctly refuses the amendment
+    // without it, so the fixture must carry the membership row for
+    // the pricing validation itself to be reached.
+    await pool.query(
+      `INSERT INTO group_memberships (group_id, user_id, status, approved_at) VALUES ($1, $2, 'APPROVED', now())`,
+      [groupId, buyer.userId],
+    );
     await pool.query(
       `INSERT INTO participations (id, group_id, user_id, state, quantity, accepted_offer_version_id, accepted_at)
        VALUES ($1, $2, $3, 'RESERVED', 2, $4, now())`,
