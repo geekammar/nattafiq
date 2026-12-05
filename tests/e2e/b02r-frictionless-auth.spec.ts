@@ -153,7 +153,25 @@ async function waitHydrated(page: Page) {
   // and eat the whole test timeout. Give it 60s, then proceed — the
   // funnel assertions below prove hydration far more reliably than
   // network quiet does.
-  await page.waitForLoadState("networkidle", { timeout: 60_000 }).catch(() => undefined);
+  // networkidle NEVER fires while the Next.js dev HMR websocket is open
+  // (proven by a CI trace: ws://localhost:3000/_next/webpack-hmr stays
+  // connected for the whole page lifetime, and Playwright counts it as
+  // network activity) — so bound it and never fail on it. The real
+  // hydration signal follows: React 19 marks mounted nodes with
+  // __reactFiber$ / __reactProps$ keys (pattern proven in b02-payments).
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+  await page.waitForFunction(
+    () => {
+      for (const el of [document.body, document.querySelector("main")]) {
+        if (!el) continue;
+        for (const k of Object.keys(el)) {
+          if (k.startsWith("__reactFiber$") || k.startsWith("__reactProps$")) return true;
+        }
+      }
+      return false;
+    },
+    { timeout: 30_000 },
+  );
 }
 
 /**

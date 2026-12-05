@@ -118,7 +118,25 @@ function uniqueTitle(prefix: string) {
 }
 
 async function waitHydrated(page: Page) {
-  await page.waitForLoadState("networkidle");
+  // networkidle NEVER fires while the Next.js dev HMR websocket is open
+  // (proven by a CI trace: ws://localhost:3000/_next/webpack-hmr stays
+  // connected for the whole page lifetime, and Playwright counts it as
+  // network activity) — so bound it and never fail on it. The real
+  // hydration signal follows: React 19 marks mounted nodes with
+  // __reactFiber$ / __reactProps$ keys (pattern proven in b02-payments).
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+  await page.waitForFunction(
+    () => {
+      for (const el of [document.body, document.querySelector("main")]) {
+        if (!el) continue;
+        for (const k of Object.keys(el)) {
+          if (k.startsWith("__reactFiber$") || k.startsWith("__reactProps$")) return true;
+        }
+      }
+      return false;
+    },
+    { timeout: 30_000 },
+  );
 }
 
 /** Join qty 2 through the public page UI, then open the reservation detail. */
@@ -180,7 +198,7 @@ test.describe("B02R quantity amendment", () => {
     await expect(form.locator("p", { hasText: /الإجمالي الجديد: / })).toContainText("٣٠٠");
 
     // New quantity 3 → client-side total preview updates to 450.
-    await page.waitForLoadState("networkidle");
+    await waitHydrated(page);
     await page.locator("#res-quantity").fill("3");
     await expect(form.locator("p", { hasText: /الإجمالي الجديد: / })).toContainText("٤٥٠");
     // The save button stays disabled until the explicit amendment
@@ -222,7 +240,7 @@ test.describe("B02R quantity amendment", () => {
 
     // Amending 2 → 3 exceeds capacity: the server refuses, the UI
     // shows the failure, and the old reservation is untouched.
-    await page.waitForLoadState("networkidle");
+    await waitHydrated(page);
     await page.locator("#res-quantity").fill("3");
     await page.getByLabel(/أوافق على الكمية المعدَّلة/).check();
     await page.getByRole("button", { name: "حفظ الكمية" }).click();

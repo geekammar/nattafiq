@@ -98,7 +98,7 @@ async function setFixture(page: Page, fixture: string) {
 /** Pages render SSR HTML before React hydrates: interacting before
  *  hydration silently loses the input. */
 async function waitForHydration(page: Page) {
-  await page.waitForLoadState("networkidle");
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
   // networkidle does NOT mean React has hydrated: the server-rendered
   // HTML is visible (and Playwright can fill/click it) before the
   // client bundle attaches handlers. Fills and clicks issued before
