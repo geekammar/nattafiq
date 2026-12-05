@@ -2,7 +2,7 @@
  * B02 closure §8 — frictionless-auth funnel events, integration tests
  * (real PostgreSQL).
  *
- * Covers recordFunnelEvent (C19) + the funnel counts in
+ * Covers recordFunnelEvent (C21) + the funnel counts in
  * getFounderSummary: each of the four client events records once,
  * replays within the same UTC day dedupe to a single row, unknown /
  * private / suspended groups are a neutral NOT_FOUND (no existence

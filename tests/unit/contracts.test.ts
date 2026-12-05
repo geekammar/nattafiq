@@ -115,7 +115,7 @@ describe("Zod contracts (strict: unknown keys rejected)", () => {
     ).toBe(true);
   });
 
-  it("funnel events accept only the four client funnel names (C19)", () => {
+  it("funnel events accept only the four client funnel names (C21)", () => {
     for (const event of ["group_viewed", "join_intent", "auth_started", "auth_completed"]) {
       expect(funnelEventSchema.safeParse({ event }).success).toBe(true);
     }

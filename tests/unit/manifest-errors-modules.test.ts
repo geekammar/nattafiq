@@ -47,7 +47,7 @@ describe("endpoint manifest", () => {
 
   it("requires idempotency on every sensitive business mutation", () => {
     // The exceptions are the analytics-only share-intent and
-    // funnel-event endpoints (C14/C19): they change no business
+    // funnel-event endpoints (C14/C21): they change no business
     // state, so no idempotency key is required for them. Every other
     // mutation requires one.
     const mutations = ENDPOINT_MANIFEST.filter(

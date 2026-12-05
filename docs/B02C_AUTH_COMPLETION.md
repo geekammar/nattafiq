@@ -7,7 +7,7 @@ final-closure message. Builds on the B02-repair focused slice
 (guest quantity preview + intent preservation) and the reviewer
 patch (guest exact-total preview incl. fees, Cairo deadlines).
 No endpoint contract, migration, or Clerk configuration changed
-beyond the one additive analytics endpoint below (C19).
+beyond the one additive analytics endpoint below (C21).
 
 ## What was completed
 
@@ -27,7 +27,7 @@ beyond the one additive analytics endpoint below (C19).
 
 ### Funnel events (privacy-preserving)
 
-- `POST /api/v1/groups/:id/funnel-event` (new, C19 — additive
+- `POST /api/v1/groups/:id/funnel-event` (new, C21 — additive
   analytics endpoint, C14 precedent; manifest 51 → 52, B02 23 → 24).
   Body is the event name only; the actor is stored as a sha256
   pseudonym (or null for guests); dedupe per event + group + actor +
@@ -59,7 +59,7 @@ beyond the one additive analytics endpoint below (C19).
   `src/modules/analytics/service.ts` (`recordFunnelEvent`, funnel
   counts), `src/shared/endpoint-manifest.ts`,
   `src/app/admin/page.tsx` (funnel counts),
-  `docs/API_CONTRACTS.md`, `docs/CONTRADICTIONS.md` (C19),
+  `docs/API_CONTRACTS.md`, `docs/CONTRADICTIONS.md` (C21),
   unit tests, `tests/e2e/b02r-frictionless-auth.spec.ts`.
 
 ## Local verification (disposable DB `nattafiq_b02c_auth`, migrations 0001–0005)
