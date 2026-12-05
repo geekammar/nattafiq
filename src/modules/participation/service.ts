@@ -1696,7 +1696,8 @@ export async function listMyParticipations(actor: Actor): Promise<MyParticipatio
        FROM participations p
        JOIN groups g ON g.id = p.group_id
        LEFT JOIN offer_versions o
-         ON o.group_id = g.id AND o.id = g.current_offer_version_id
+         ON o.group_id = g.id
+        AND o.id = COALESCE(p.accepted_offer_version_id, g.current_offer_version_id)
       WHERE p.user_id = $1
       ORDER BY p.created_at DESC
       LIMIT 50`,

@@ -43,7 +43,7 @@ import {
 } from "@/modules/fulfillment/service";
 import { getGroupHistory, getMyHistory } from "@/modules/history/service";
 import { publishOffer } from "@/modules/offers/service";
-import { acceptOffer } from "@/modules/participation/service";
+import { acceptOffer, listMyParticipations } from "@/modules/participation/service";
 import { getGroupDetail, getPublicGroupBySlug, listMyGroups } from "@/modules/groups/service";
 
 const DATABASE_URL = process.env["DATABASE_URL"];
@@ -127,12 +127,13 @@ describe.runIf(hasDb)("B02c historical agreement reads (real PostgreSQL)", () =>
     groupId: string,
     ownerId: string,
     unitPriceMinor = 1000,
+    title = "test offer",
   ): Promise<string> {
     const id = randomUUID();
     await pool.query(
       `INSERT INTO offer_versions (id, group_id, version_no, title, unit_label, currency, pricing_kind, unit_price_minor, extra_per_unit_minor, extra_per_participant_minor, supplier_acceptance_source, created_by)
-       VALUES ($1, $2, 1, 'test offer', 'unit', 'EGP', 'FINAL', $3, 0, 0, 'رسالة واتساب من المورد', $4)`,
-      [id, groupId, unitPriceMinor, ownerId],
+       VALUES ($1, $2, 1, $5, 'unit', 'EGP', 'FINAL', $3, 0, 0, 'رسالة واتساب من المورد', $4)`,
+      [id, groupId, unitPriceMinor, ownerId, title],
     );
     await pool.query(`UPDATE groups SET current_offer_version_id = $1 WHERE id = $2`, [
       id,
@@ -494,5 +495,56 @@ describe.runIf(hasDb)("B02c historical agreement reads (real PostgreSQL)", () =>
     expect(pubCompleted?.reservedUnits).toBe(4);
     expect(pubCompleted?.participantCount).toBe(2);
     expect(pubCompleted?.lifecycle).toBe("COMPLETED");
+  });
+
+  it("listMyParticipations: shows the ACCEPTED offer title, not the current one (B02c §4 follow-up)", async () => {
+    const ownerId = await makeUser(pool);
+    const groupId = await makeGroup(pool, ownerId, {
+      minUnits: 2,
+      maxUnits: 100,
+      lifecycle: "COLLECTING",
+    });
+    const offerV1 = await makeOfferWithSource(groupId, ownerId, 1000, "test offer v1");
+    // Buyer 1 accepted v1 (RESERVED). Buyer 2 only expressed interest
+    // (INTERESTED, no accepted version).
+    const buyer1 = await addReserved(groupId, offerV1, 2);
+    const buyer2Id = await makeUser(pool);
+    await pool.query(
+      `INSERT INTO participations (id, group_id, user_id, state, quantity, accepted_offer_version_id, accepted_at)
+       VALUES ($1, $2, $3, 'INTERESTED', 2, NULL, NULL)`,
+      [randomUUID(), groupId, buyer2Id],
+    );
+    await pool.query(
+      `INSERT INTO group_memberships (group_id, user_id, status, approved_at)
+       VALUES ($1, $2, 'APPROVED', now())`,
+      [groupId, buyer2Id],
+    );
+    // A later version exists (v2) and is now current; buyer 1's
+    // agreement is still v1. (Through the service, publishOffer clears
+    // RESERVED acceptances, so this state is pinned here with a direct
+    // write to cover the read-model invariant: a participation that
+    // holds an accepted version is shown under that version's title.)
+    const offerV2 = randomUUID();
+    await pool.query(
+      `INSERT INTO offer_versions (id, group_id, version_no, title, unit_label, currency, pricing_kind, unit_price_minor, extra_per_unit_minor, extra_per_participant_minor, supplier_acceptance_source, created_by)
+       VALUES ($1, $2, 2, 'test offer v2', 'unit', 'EGP', 'FINAL', 1200, 0, 0, 'رسالة واتساب من المورد', $3)`,
+      [offerV2, groupId, ownerId],
+    );
+    await pool.query(`UPDATE groups SET current_offer_version_id = $1 WHERE id = $2`, [
+      offerV2,
+      groupId,
+    ]);
+
+    const mine1 = await listMyParticipations(actor(buyer1.userId));
+    expect(mine1).toHaveLength(1);
+    expect(mine1[0].groupTitle).toBe("test offer v1");
+    expect(mine1[0].acceptedOfferVersionId).toBe(offerV1);
+    expect(mine1[0].currentOfferVersionId).toBe(offerV2);
+
+    // No accepted version -> the current offer's title (the fallback).
+    const mine2 = await listMyParticipations(actor(buyer2Id));
+    expect(mine2).toHaveLength(1);
+    expect(mine2[0].groupTitle).toBe("test offer v2");
+    expect(mine2[0].acceptedOfferVersionId).toBeNull();
   });
 });
