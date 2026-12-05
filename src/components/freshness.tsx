@@ -23,7 +23,14 @@
  *    a DIFFERENT device / browser context, where BroadcastChannel
  *    cannot reach. Paused while hidden or offline; stopped entirely
  *    for terminal groups (COMPLETED / CLOSED_WITH_ISSUES / CANCELLED /
- *    EXPIRED — their server data can no longer change).
+ *    EXPIRED — their server data can no longer change). Each poll
+ *    tick first probes the server (GET /api/v1/healthz — see
+ *    probeServerReachable in src/shared/freshness.ts) and refreshes
+ *    only when the probe succeeds: router.refresh() is fire-and-
+ *    forget and cannot report a silent RSC failure, so treating
+ *    "refresh was called" as success kept the failure count at zero
+ *    and the backoff never engaged. A failed probe counts as a
+ *    failure (next tick backs off) and skips the futile refresh.
  *
  * Stable API (the pure policy lives in src/shared/freshness.ts):
  * - notifyGroupChanged(slug?) — call AFTER router.refresh() at every
@@ -58,6 +65,7 @@ import {
   isValidInvalidationSignal,
   matchesSignal,
   nextPollDelayMs,
+  probeServerReachable,
   shouldPoll,
   type InvalidationSignal,
 } from "@/shared/freshness";
@@ -141,16 +149,21 @@ export function useFreshness({ slug, lifecycle, pollBaseMs, enabled = true }: Fr
   const timerRef = useRef<number | null>(null);
   const baseMs = pollBaseMs ?? FRESHNESS_BASE_POLL_MS;
 
+  // requestRefresh fires router.refresh() and reports only whether
+  // the call could be issued — it deliberately does NOT touch the
+  // failure count. router.refresh() is fire-and-forget (void): a
+  // call that "succeeds" here may still have failed silently on the
+  // server, so resetting failures here kept the backoff at zero
+  // forever (B02 closure §6). Only a VERIFIED success resets the
+  // count — the poll tick's healthz probe (below). A throw from
+  // router.refresh() itself is a genuine failure and counts.
   const requestRefresh = useCallback((): boolean => {
     const gate = gateRef.current;
     if (!gate || !gate.tryAcquire(Date.now())) return false;
     try {
       router.refresh();
-      failuresRef.current = 0;
       return true;
     } catch {
-      // router.refresh() is fire-and-forget in practice, so a throw
-      // here is rare; when it happens, back off the next poll tick.
       failuresRef.current += 1;
       return false;
     }
@@ -159,6 +172,7 @@ export function useFreshness({ slug, lifecycle, pollBaseMs, enabled = true }: Fr
   useEffect(() => {
     if (!enabled) return;
     const terminal = isTerminalLifecycle(lifecycle);
+    let cancelled = false;
     const clearTimer = () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
@@ -175,10 +189,35 @@ export function useFreshness({ slug, lifecycle, pollBaseMs, enabled = true }: Fr
       if (!shouldPoll(pollState())) return;
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
-        if (!shouldPoll(pollState())) return;
-        requestRefresh();
-        schedulePoll();
+        void pollTick();
       }, nextPollDelayMs(failuresRef.current, baseMs));
+    };
+    // One poll tick: verify the server can actually serve a refresh
+    // BEFORE refreshing. A failed probe (server/DB down, network
+    // drop, hung request) counts as a failure — the next tick is
+    // scheduled at the backed-off delay — and the futile
+    // router.refresh() is skipped. A successful probe resets the
+    // failure count: this is the ONLY place the count is reset, so
+    // backoff now genuinely engages on silent RSC failure.
+    const pollTick = async () => {
+      if (cancelled || !shouldPoll(pollState())) return;
+      let reachable = false;
+      try {
+        reachable = await probeServerReachable(
+          fetch,
+          AbortSignal.timeout(5_000),
+        );
+      } catch {
+        reachable = false;
+      }
+      if (cancelled) return;
+      if (reachable) {
+        failuresRef.current = 0;
+        requestRefresh();
+      } else {
+        failuresRef.current += 1;
+      }
+      if (!cancelled) schedulePoll();
     };
     const resumePolling = () => {
       if (!shouldPoll(pollState())) return;
@@ -220,6 +259,7 @@ export function useFreshness({ slug, lifecycle, pollBaseMs, enabled = true }: Fr
     schedulePoll();
 
     return () => {
+      cancelled = true;
       clearTimer();
       window.removeEventListener(FRESHNESS_EVENT, onWindowEvent);
       window.removeEventListener("focus", onFocus);

@@ -9,7 +9,9 @@ import {
   isValidInvalidationSignal,
   matchesSignal,
   nextPollDelayMs,
+  probeServerReachable,
   shouldPoll,
+  type HealthFetcher,
 } from "@/shared/freshness";
 
 describe("freshness signals (invalidation only, never data)", () => {
@@ -89,6 +91,58 @@ describe("freshness polling policy", () => {
     expect(shouldPoll({ visible: true, online: false, terminal: false })).toBe(false);
     expect(shouldPoll({ visible: true, online: true, terminal: true })).toBe(false);
     expect(shouldPoll({ visible: false, online: false, terminal: true })).toBe(false);
+  });
+});
+
+describe("probeServerReachable (healthz — the poll loop's success signal)", () => {
+  const healthy: HealthFetcher = async () => ({
+    ok: true,
+    json: async () => ({ status: "ok" }),
+  });
+
+  it("is reachable only on HTTP 2xx with status ok", async () => {
+    await expect(probeServerReachable(healthy)).resolves.toBe(true);
+    await expect(
+      probeServerReachable(async () => ({ ok: true, json: async () => ({ status: "degraded" }) })),
+    ).resolves.toBe(false);
+    await expect(
+      probeServerReachable(async () => ({ ok: false, json: async () => ({ status: "ok" }) })),
+    ).resolves.toBe(false);
+  });
+
+  it("treats a degraded body as failure even on HTTP 200 — a DB-down server cannot serve an RSC refresh", async () => {
+    // healthz answers 200 with "degraded" while the DB is down;
+    // res.ok alone would have called that success.
+    await expect(
+      probeServerReachable(async () => ({ ok: true, json: async () => ({ status: "degraded", db: "unavailable" }) })),
+    ).resolves.toBe(false);
+  });
+
+  it("never throws: network errors, aborts, and bad JSON are failures", async () => {
+    await expect(
+      probeServerReachable(async () => {
+        throw new Error("network down");
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      probeServerReachable(async () => ({ ok: true, json: async () => { throw new Error("bad json"); } })),
+    ).resolves.toBe(false);
+    await expect(probeServerReachable(async () => ({ ok: true, json: async () => null }))).resolves.toBe(
+      false,
+    );
+  });
+
+  it("probes the health endpoint with a no-store same-origin GET", async () => {
+    let seenUrl = "";
+    let seenInit: unknown = null;
+    const spy: HealthFetcher = async (url, init) => {
+      seenUrl = url;
+      seenInit = init;
+      return { ok: true, json: async () => ({ status: "ok" }) };
+    };
+    await expect(probeServerReachable(spy)).resolves.toBe(true);
+    expect(seenUrl).toBe("/api/v1/healthz");
+    expect(seenInit).toMatchObject({ method: "GET", cache: "no-store", credentials: "same-origin" });
   });
 });
 

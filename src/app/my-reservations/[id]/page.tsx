@@ -158,6 +158,59 @@ export default async function ReservationDetailPage({ params }: { params: Promis
             {` — الإصدار ${offer.versionNo}`}
           </p>
           {offer.description ? <p className="mt-2 text-sm">{offer.description}</p> : null}
+          {/*
+            Full terms before acceptance (B02 closure §6): the accept
+            and confirm forms below say "قرأت العرض الحالي وأوافق على
+            شروطه" — so everything the participant is accepting must
+            actually be visible on THIS page, above those forms, not
+            only on the group page. That includes the itemized fees
+            (they change the total the participant confirms), the
+            reference price, the supplier and the organizer-reported
+            acceptance source — the price alone is not the terms.
+          */}
+          <dl className="mt-3 space-y-2 text-sm">
+            {offer.referencePriceMinor !== null && offer.unitPriceMinor !== null ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted">السعر المرجعي</dt>
+                <dd className="font-bold">
+                  <s>{formatMoneyMinor(offer.referencePriceMinor)}</s>
+                </dd>
+              </div>
+            ) : null}
+            {BigInt(offer.extraPerUnitMinor) !== 0n || BigInt(offer.extraPerParticipantMinor) !== 0n ? (
+              <>
+                {BigInt(offer.extraPerUnitMinor) !== 0n ? (
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-muted">رسوم إضافية / وحدة</dt>
+                    <dd className="font-bold">{formatMoneyMinor(offer.extraPerUnitMinor)}</dd>
+                  </div>
+                ) : null}
+                {BigInt(offer.extraPerParticipantMinor) !== 0n ? (
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-muted">رسوم إضافية / مشارك</dt>
+                    <dd className="font-bold">{formatMoneyMinor(offer.extraPerParticipantMinor)}</dd>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+            {offer.supplierName ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted">المورد</dt>
+                <dd className="font-bold">{offer.supplierName}</dd>
+              </div>
+            ) : null}
+            {offer.supplierAcceptanceSource ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted">موافقة المورد</dt>
+                <dd>{offer.supplierAcceptanceSource}</dd>
+              </div>
+            ) : null}
+          </dl>
+          {offer.supplierAcceptanceSource ? (
+            <p className="mt-2 text-sm text-muted">
+              موافقة المورد يبلّغ عنها المنظم — وليست تحققًا مستقلًا من المنصة.
+            </p>
+          ) : null}
           {offer.deliveryTerms ? <p className="mt-2 text-sm text-muted">التسليم: {offer.deliveryTerms}</p> : null}
           {offer.cancellationTerms ? <p className="mt-2 text-sm text-muted">الإلغاء: {offer.cancellationTerms}</p> : null}
         </section>

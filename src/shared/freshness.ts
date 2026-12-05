@@ -17,7 +17,10 @@
  *   router.refresh(); it is never itself treated as data.
  * - Polling policy: adaptive interval with exponential backoff on
  *   failure, paused while hidden/offline, stopped for terminal groups,
- *   never overlapping (RefreshGate coalescing).
+ *   never overlapping (RefreshGate coalescing). Failure is observed
+ *   with probeServerReachable() (GET /api/v1/healthz): router.refresh()
+ *   is fire-and-forget and cannot report a silent RSC failure, so the
+ *   poll loop must not treat "refresh was called" as "refresh worked".
  *
  * The DOM/React half lives in src/components/freshness.tsx
  * (BroadcastChannel wiring, window event, useFreshness hook,
@@ -130,6 +133,62 @@ export function nextPollDelayMs(
   // overflow before the min() clamps it.
   const doubled = baseMs * 2 ** Math.min(failures, 30);
   return Math.min(doubled, maxMs);
+}
+
+/**
+ * Server-reachability probe for the poll loop (B02 closure §6).
+ *
+ * The gap it closes: `router.refresh()` is fire-and-forget — it
+ * returns void and never reports whether the RSC revalidation it
+ * triggered actually succeeded. The old poll loop therefore reset
+ * its failure count on every tick and the backoff above could never
+ * engage: a tab whose RSC refreshes were silently failing (server
+ * down, DB down, network drop mid-fetch) kept polling at the 15s
+ * base rate forever, hammering a failing server.
+ *
+ * The probe gives the poll loop a real success signal without new
+ * infrastructure: it calls the existing no-auth, no-PII health
+ * endpoint (GET /api/v1/healthz). Reachable means HTTP 2xx AND
+ * `status === "ok"` — healthz answers 200 with `"degraded"` while
+ * the database is down, and a degraded server cannot serve an RSC
+ * refresh either, so that counts as a failure too. Any throw,
+ * abort, non-2xx, or non-"ok" body is a failure. The caller
+ * (useFreshness) refreshes only after a successful probe and
+ * increments its failure count — driving nextPollDelayMs() — on a
+ * failed one; the probe itself never throws.
+ *
+ * The fetcher is injected so this stays pure and unit-testable (the
+ * hook passes the global fetch). The caller owns the timeout: pass
+ * an AbortSignal (e.g. AbortSignal.timeout(5_000)) so a hung probe
+ * cannot stall the poll loop.
+ */
+export type HealthFetcher = (
+  url: string,
+  init: {
+    method: string;
+    cache: "no-store";
+    credentials: "same-origin";
+    signal?: AbortSignal;
+  },
+) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+
+export async function probeServerReachable(
+  fetcher: HealthFetcher,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const res = await fetcher("/api/v1/healthz", {
+      method: "GET",
+      cache: "no-store",
+      credentials: "same-origin",
+      signal,
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { status?: unknown };
+    return body.status === "ok";
+  } catch {
+    return false;
+  }
 }
 
 export interface PollState {

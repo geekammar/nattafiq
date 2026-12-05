@@ -287,10 +287,16 @@ export function InvitationCreator({
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
-  const [revoked, setRevoked] = useState(false);
+  // Shown INSTEAD of the creation card after the just-created
+  // invitation is revoked: the one-time URL is gone with the card,
+  // so a revoked link can never be copied or re-read from this
+  // screen (a revoked URL is dead — keeping its text on screen
+  // invites sharing a link that no longer works).
+  const [revokedNotice, setRevokedNotice] = useState(false);
 
   async function create() {
     setError(null);
+    setRevokedNotice(false);
     setBusy(true);
     try {
       const data = await apiFetch<InvitationCreated>(`/api/v1/groups/${groupId}/invitations`, {
@@ -298,7 +304,6 @@ export function InvitationCreator({
         body: {},
       });
       setCreated(data);
-      setRevoked(false);
       // The list is a sibling with no shared state — tell the parent
       // to refresh it now, so the new invitation appears immediately
       // (no manual reload). The one-time URL above is untouched.
@@ -335,7 +340,11 @@ export function InvitationCreator({
     setRevoking(true);
     try {
       await apiFetch<void>(`/api/v1/invitations/${created.id}/revoke`, { method: "POST", body: {} });
-      setRevoked(true);
+      // The one-time URL dies with the card: clear `created` so the
+      // revoked link text is no longer on screen at all, and show
+      // only the revocation notice (with a way to create another).
+      setCreated(null);
+      setRevokedNotice(true);
       // The list row for this invitation must flip to REVOKED now —
       // same refresh as after creation.
       onChanged?.();
@@ -360,7 +369,7 @@ export function InvitationCreator({
         <p className="mt-2 text-sm break-all" dir="ltr">
           {url}
         </p>
-        <button type="button" className="btn-primary mt-3" onClick={copy} disabled={revoked}>
+        <button type="button" className="btn-primary mt-3" onClick={copy}>
           {copied ? "تم نسخ رابط الدعوة" : "نسخ رابط الدعوة"}
         </button>
         {copyError ? (
@@ -368,20 +377,14 @@ export function InvitationCreator({
             {copyError}
           </p>
         ) : null}
-        {revoked ? (
-          <p className="mt-2 text-sm font-bold" role="status">
-            تم إلغاء الدعوة — الرابط لم يعد صالحًا.
-          </p>
-        ) : (
-          <button
-            type="button"
-            className="btn-secondary mt-2 w-full"
-            onClick={revoke}
-            disabled={revoking}
-          >
-            {revoking ? "جارٍ الإلغاء…" : "إلغاء هذه الدعوة"}
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn-secondary mt-2 w-full"
+          onClick={revoke}
+          disabled={revoking}
+        >
+          {revoking ? "جارٍ الإلغاء…" : "إلغاء هذه الدعوة"}
+        </button>
         {error ? (
           <p className="mt-2 text-sm font-bold text-danger" role="alert">
             {error}
@@ -391,6 +394,29 @@ export function InvitationCreator({
           type="button"
           className="btn-secondary mt-2 w-full"
           onClick={() => setCreated(null)}
+        >
+          إنشاء دعوة أخرى
+        </button>
+      </div>
+    );
+  }
+
+  // The just-created invitation was revoked: its URL is gone (the
+  // card above unmounted with it) — only this notice remains, so the
+  // dead link cannot be copied or shared from here.
+  if (revokedNotice) {
+    return (
+      <div className="card border-s-4 border-warning bg-warning-soft" role="status">
+        <p className="text-sm font-bold">تم إلغاء الدعوة — الرابط لم يعد صالحًا.</p>
+        {error ? (
+          <p className="mt-2 text-sm font-bold text-danger" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          className="btn-secondary mt-3 w-full"
+          onClick={() => setRevokedNotice(false)}
         >
           إنشاء دعوة أخرى
         </button>
@@ -415,6 +441,17 @@ export function InvitationCreator({
 /**
  * InvitationList — metadata only, never raw tokens (the list endpoint
  * returns no token; the full URL is shown once by InvitationCreator).
+ *
+ * Pagination (B02 closure §6): the server already pages this list
+ * (default 20, cursor `page.nextCursor` — see
+ * src/shared/pagination.ts), but this component used to render only
+ * the first page with no way to reach the rest. It now keeps the
+ * cursor and offers an explicit "عرض المزيد" load-more: each page is
+ * appended, never replacing what is already shown. A refresh (after
+ * a create/revoke, a parent bump, or a cross-tab signal) always
+ * restarts from the first page — new invitations sort newest-first,
+ * so restarting is the only way a refresh can surface them — and
+ * drops any appended pages.
  *
  * Refresh model (Defect 3 fix):
  *  - `load()` is the initial mount fetch: it drives the loading state.
@@ -445,40 +482,80 @@ export function InvitationList({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  // Cursor pagination: null means "no further page" (or not loaded
+  // yet — `items === null` distinguishes the two). Kept in state so
+  // the load-more button and the refresh logic share one source.
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const router = useRouter();
 
-  const fetchItems = useCallback(async (): Promise<InvitationListItem[]> => {
-    const res = await fetch(`/api/v1/groups/${groupId}/invitations`, {
-      credentials: "same-origin",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = (await res.json()) as { data: InvitationListItem[] };
-    return json.data;
-  }, [groupId]);
+  const fetchPage = useCallback(
+    async (cursor: string | null): Promise<{ data: InvitationListItem[]; nextCursor: string | null }> => {
+      const url =
+        cursor === null
+          ? `/api/v1/groups/${groupId}/invitations`
+          : `/api/v1/groups/${groupId}/invitations?cursor=${encodeURIComponent(cursor)}`;
+      const res = await fetch(url, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as {
+        data: InvitationListItem[];
+        page: { nextCursor: string | null };
+      };
+      return { data: json.data, nextCursor: json.page.nextCursor };
+    },
+    [groupId],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setItems(await fetchItems());
+      const page = await fetchPage(null);
+      setItems(page.data);
+      setNextCursor(page.nextCursor);
     } catch {
       setError("تعذّر تحميل الدعوات.");
     } finally {
       setLoading(false);
     }
-  }, [fetchItems]);
+  }, [fetchPage]);
 
   const refresh = useCallback(async () => {
     try {
-      const data = await fetchItems();
-      setItems(data);
+      const page = await fetchPage(null);
+      setItems(page.data);
+      setNextCursor(page.nextCursor);
       setError(null);
     } catch {
       // Keep the last good list on screen; the error says the data
       // may be stale instead of silently showing an empty list.
       setError("تعذّر تحديث قائمة الدعوات — البيانات المعروضة قد تكون قديمة.");
     }
-  }, [fetchItems]);
+  }, [fetchPage]);
+
+  /** Append the next page, if any. Never replaces loaded items. */
+  const loadMore = useCallback(async () => {
+    if (nextCursor === null || loadingMore) return;
+    setError(null);
+    setLoadingMore(true);
+    try {
+      const page = await fetchPage(nextCursor);
+      // Dedupe by id: a concurrent refresh could have re-fetched
+      // page 1 while this page was in flight.
+      setItems((prev) => {
+        if (prev === null) return page.data;
+        const seen = new Set(prev.map((inv) => inv.id));
+        return [...prev, ...page.data.filter((inv) => !seen.has(inv.id))];
+      });
+      setNextCursor(page.nextCursor);
+    } catch {
+      setError("تعذّر تحميل المزيد من الدعوات — حاول مجددًا.");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [fetchPage, nextCursor, loadingMore]);
 
   useEffect(() => {
     load();
@@ -577,8 +654,9 @@ export function InvitationList({
           {items.length === 0 ? (
             <p className="mt-3 text-sm text-muted">لا توجد دعوات بعد.</p>
           ) : (
-            <ul className="mt-3 space-y-3">
-              {items.map((inv) => {
+            <>
+              <ul className="mt-3 space-y-3">
+                {items.map((inv) => {
                 const status = invitationStatus(inv);
                 return (
                 <li key={inv.id} data-testid="invitation-item" className="border-t pt-3 text-sm">
@@ -604,6 +682,18 @@ export function InvitationList({
                 );
               })}
             </ul>
+              {nextCursor !== null ? (
+                <button
+                  type="button"
+                  data-testid="invitation-load-more"
+                  className="btn-secondary mt-3 w-full px-4 py-2 text-sm"
+                  disabled={loadingMore}
+                  onClick={() => void loadMore()}
+                >
+                  {loadingMore ? "جارٍ التحميل…" : "عرض المزيد"}
+                </button>
+              ) : null}
+            </>
           )}
         </>
       )}
