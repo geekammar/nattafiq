@@ -102,10 +102,10 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       confirmationStatus = null;
     }
   }
-  // Server totalMinor is currently always null (workstream-A totalFor
-  // defect — see computeTotalMinor in components/format.ts); fall back
-  // to the same formula from the current offer only when the pricing
-  // offer is the current one.
+  // The server totalMinor is authoritative (computed with the shared
+  // calculator). Fall back to the same calculator from the current
+  // offer only when the pricing offer is the current one and the
+  // server total is absent (e.g. a legacy row).
   const displayTotal =
     participation.totalMinor ??
     (offer && offer.pricingKind === "FINAL" &&

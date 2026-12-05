@@ -142,6 +142,34 @@ function totalFor(offer: OfferRow | null, quantity: number): string | null {
   }
 }
 
+/**
+ * B02c §2 pricing validation — fail closed BEFORE any mutation commits
+ * a reservation. A FINAL offer must have a computable total within the
+ * per-operation cap (src/shared/money.ts computeTotal): a FINAL offer
+ * with no unit price, or a total above MAX_MONEY_MINOR, is rejected
+ * with VALIDATION. Non-FINAL offers have no total, so null is
+ * legitimate there and this is a no-op. The read path (totalFor)
+ * deliberately returns null instead of throwing, so this pre-commit
+ * check is the only thing stopping an invalid FINAL total from ever
+ * being stored as a reservation.
+ */
+function requireReservableTotal(offer: OfferRow, quantity: number): void {
+  if (offer.pricing_kind !== "FINAL") return;
+  try {
+    const total = computeTotal(quantity, {
+      unitPriceMinor: offer.unit_price_minor === null ? null : BigInt(offer.unit_price_minor),
+      extraPerUnitMinor: BigInt(offer.extra_per_unit_minor),
+      extraPerParticipantMinor: BigInt(offer.extra_per_participant_minor),
+    });
+    if (total === null) {
+      throw new ApiError("VALIDATION", "A FINAL offer must have a unit price");
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError("VALIDATION", "The total exceeds the allowed per-operation cap");
+  }
+}
+
 async function buildParticipationDto(
   client: PoolClient,
   part: ParticipationRow,
@@ -331,6 +359,9 @@ export async function joinGroup(
     if (!offer || offer.id !== body.offerVersionId) {
       throw new ApiError("STALE_OFFER", "The offer has changed — refresh and retry");
     }
+    // §2: a FINAL total that is missing or over the cap is rejected
+    // before any join / re-join / quantity-change mutation commits.
+    requireReservableTotal(offer, body.quantity);
     await storeUserContact(client, actorId, body.contactPrivate);
 
     const reservedBefore = await reservedUnits(client, groupId, group.current_offer_version_id);
@@ -569,6 +600,9 @@ export async function approveParticipation(
     const { offer } = await fetchCurrentOffer(client, group);
     if (!offer) throw new ApiError("INVALID_STATE", "Group has no offer");
 
+    // §2: approving a PENDING_APPROVAL reserves it — reject a missing
+    // or over-cap FINAL total before the reservation commits.
+    requireReservableTotal(offer, part.quantity);
     const reservedBefore = await reservedUnits(client, groupId, group.current_offer_version_id);
     let newState: "RESERVED" | "INTERESTED" | "WAITLISTED";
     if (offer.pricing_kind !== "FINAL") {
@@ -796,6 +830,9 @@ export async function updateQuantity(
     }
     const { offer } = await fetchCurrentOffer(client, group);
     if (!offer) throw new ApiError("STALE_OFFER", "The offer has changed — refresh and retry");
+    // §2: a null total on a FINAL offer is not a valid amendment, and
+    // an over-cap amended total is rejected before any UPDATE commits.
+    requireReservableTotal(offer, body.quantity);
     // Defensive invariant: never preserve an obsolete final
     // confirmation after a quantity change. History is preserved —
     // confirmations are stamped invalidated_at, never deleted.
@@ -1131,6 +1168,11 @@ export async function promoteParticipation(
     if (part.state !== "WAITLISTED") {
       throw new ApiError("INVALID_STATE", "Only a waitlisted participation can be promoted");
     }
+    // §2: promotion reserves the waitlisted quantity under the current
+    // offer — reject a missing or over-cap FINAL total before it commits.
+    const { offer } = await fetchCurrentOffer(client, group);
+    if (!offer) throw new ApiError("INVALID_STATE", "Group has no offer");
+    requireReservableTotal(offer, part.quantity);
     // FIFO: an earlier waitlisted request must be promoted first. Any
     // earlier WAITLISTED row — earlier waitlisted_at, or the same
     // timestamp with a smaller id — blocks this promotion.

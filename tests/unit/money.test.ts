@@ -14,6 +14,12 @@ describe("money (bigint minor units, EGP)", () => {
     ).toBe(61000n);
   });
 
+  it("§2 required example: unit 100 EGP + 5 EGP/unit + 10 EGP/participant, qty 2 → 220 EGP", () => {
+    expect(
+      computeTotal(2, { unitPriceMinor: 10000n, extraPerUnitMinor: 500n, extraPerParticipantMinor: 1000n }),
+    ).toBe(22000n);
+  });
+
   it("returns null when the price is an estimate/unknown", () => {
     expect(
       computeTotal(2, { unitPriceMinor: null, extraPerUnitMinor: 0n, extraPerParticipantMinor: 0n }),

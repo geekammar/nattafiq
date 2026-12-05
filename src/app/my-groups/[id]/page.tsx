@@ -177,10 +177,10 @@ export default async function OrganizerDashboardPage({ params }: { params: Promi
     group.lifecycle === "COLLECTING" &&
     new Date(group.collectionDeadline).getTime() - Date.now() < 48 * 60 * 60 * 1000;
 
-  // Roster totals: the server totalMinor is currently always null
-  // (workstream-A totalFor defect — see computeTotalMinor in
-  // components/format.ts). Fall back to the same formula from the
-  // current offer only when the row is priced by the current offer.
+  // Roster totals: the server totalMinor is authoritative (computed
+  // with the shared calculator). Fall back to the same calculator from
+  // the current offer only when the row is priced by the current offer
+  // and its server total is absent (e.g. a legacy row).
   const rowTotal = (r: { totalMinor: string | null; acceptedOfferVersionId: string | null; quantity: number }) =>
     r.totalMinor ??
     (offer && offer.pricingKind === "FINAL" &&

@@ -6,15 +6,15 @@
  *
  * Frictionless auth (B02 repair §6, focused slice): guests ALSO get
  * the quantity selector and a cost preview before signing in — no auth
- * wall before the visitor understands the value. The preview is
- * honest about what it is: the public DTO does not carry the offer's
- * extra per-unit / per-participant charges, so when those are unknown
- * the preview shows the units subtotal (unit price x quantity),
- * labelled as before any announced extras, and the exact final total
- * is still shown only after booking confirmation (server-computed).
- * The exact-total preview for guests (extras in the public DTO) is
- * B03 — it needs the public DTO + page wiring that workstream 4 is
- * reworking for the membership-aware route.
+ * wall before the visitor understands the value. The public DTO now
+ * carries the offer's announced extras (reviewer patch 6020f9d2), so
+ * the guest preview is the EXACT fee-inclusive total — computed here
+ * with the authoritative shared calculator (src/shared/money.ts
+ * computeTotal), the same function the server uses for the booking
+ * response and the stored participation total. The server still
+ * revalidates capacity, price, offer version, deadlines and
+ * authorization before committing (a changed offer surfaces as
+ * STALE_OFFER; an over-cap total is rejected with VALIDATION).
  *
  * Intent preservation: when a guest taps "sign in to join", the
  * intended group, quantity and offer version are saved to
@@ -39,6 +39,7 @@ import { useEffect, useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { notifyGroupChanged } from "./freshness";
 import { formatMoneyMinor } from "./format";
+import { computeTotal, minorToString } from "@/shared/money";
 import {
   clearJoinIntentFromSession,
   loadJoinIntentFromSession,
@@ -89,6 +90,7 @@ function TotalPreview({
   unitPriceMinor,
   quantity,
   totalMinor,
+  totalOverCap,
   extraPerUnitMinor,
   extraPerParticipantMinor,
 }: {
@@ -96,9 +98,19 @@ function TotalPreview({
   unitPriceMinor: string | null;
   quantity: number;
   totalMinor: string | null;
+  /** The exact total exceeds the per-operation cap — the server will
+   *  reject the booking, so no total (and no misleading subtotal) is shown. */
+  totalOverCap: boolean;
   extraPerUnitMinor: string | null;
   extraPerParticipantMinor: string | null;
 }) {
+  if (totalOverCap) {
+    return (
+      <p className="mt-3 text-sm font-bold text-danger" role="alert">
+        الإجمالي يتجاوز الحد المسموح به لهذه العملية — قلّل الكمية أو راجع العرض.
+      </p>
+    );
+  }
   if (totalMinor !== null) {
     return (
       <div className="mt-3">
@@ -113,10 +125,11 @@ function TotalPreview({
     );
   }
   if (pricingKind === "FINAL" && unitPriceMinor !== null) {
-    // Exact total is unknowable client-side here: the public DTO does
-    // not carry the offer's extra charges. Show the honest units
-    // subtotal (unit price x quantity) and say the final total is
-    // confirmed at booking — never present the subtotal as the total.
+    // Defensive only: the public DTO guarantees the extras, so this
+    // branch runs only when they are unexpectedly absent. Show the
+    // honest units subtotal (unit price x quantity) and say the final
+    // total is confirmed at booking — never present the subtotal as
+    // the total.
     const subtotalMinor = (BigInt(unitPriceMinor) * BigInt(quantity)).toString();
     return (
       <>
@@ -188,14 +201,31 @@ export default function JoinForm({
     clearJoinIntentFromSession();
   }, [signedIn, groupId, offerVersionId]);
 
-  const totalMinor =
-    pricingKind === "FINAL" && unitPriceMinor !== null && extraPerUnitMinor !== null && extraPerParticipantMinor !== null
-      ? (
-          BigInt(unitPriceMinor) * BigInt(quantity) +
-          BigInt(extraPerUnitMinor) * BigInt(quantity) +
-          BigInt(extraPerParticipantMinor)
-        ).toString()
-      : null;
+  // Exact fee-inclusive preview via the authoritative shared
+  // calculator — the same function the server uses for the booking
+  // response and the stored total. computeTotal throws only when the
+  // total exceeds the per-operation cap (quantity is already bounded
+  // 1..1000 by the input); that is surfaced as an over-cap notice,
+  // never as a wrong total.
+  let totalMinor: string | null = null;
+  let totalOverCap = false;
+  if (
+    pricingKind === "FINAL" &&
+    unitPriceMinor !== null &&
+    extraPerUnitMinor !== null &&
+    extraPerParticipantMinor !== null
+  ) {
+    try {
+      const computed = computeTotal(quantity, {
+        unitPriceMinor: BigInt(unitPriceMinor),
+        extraPerUnitMinor: BigInt(extraPerUnitMinor),
+        extraPerParticipantMinor: BigInt(extraPerParticipantMinor),
+      });
+      totalMinor = computed === null ? null : minorToString(computed);
+    } catch {
+      totalOverCap = true;
+    }
+  }
 
   /** Guest entry to auth: save the intent, then go to sign-in with a
    * safe same-origin return URL pointing back at THIS group page.
@@ -256,6 +286,7 @@ export default function JoinForm({
           unitPriceMinor={unitPriceMinor}
           quantity={quantity}
           totalMinor={totalMinor}
+          totalOverCap={totalOverCap}
           extraPerUnitMinor={extraPerUnitMinor}
           extraPerParticipantMinor={extraPerParticipantMinor}
         />
@@ -305,6 +336,7 @@ export default function JoinForm({
         unitPriceMinor={unitPriceMinor}
         quantity={quantity}
         totalMinor={totalMinor}
+        totalOverCap={totalOverCap}
         extraPerUnitMinor={extraPerUnitMinor}
         extraPerParticipantMinor={extraPerParticipantMinor}
       />
