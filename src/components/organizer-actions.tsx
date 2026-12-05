@@ -587,9 +587,8 @@ export function InvitationList({
                     {status === "ACTIVE" ? "نشطة" : status === "REVOKED" ? "ملغاة" : "منتهية"}
                   </p>
                   <p className="mt-1 text-muted">
-                    أُنشئت: {new Date(inv.createdAt).toLocaleString("ar-EG")} — تنتهي:{" "}
-                    {new Date(inv.expiresAt).toLocaleString("ar-EG")}
-                    {inv.revokedAt ? ` — أُلغيت: ${new Date(inv.revokedAt).toLocaleString("ar-EG")}` : ""}
+                    أُنشئت: {formatDate(inv.createdAt)} — تنتهي: {formatDate(inv.expiresAt)}
+                    {inv.revokedAt ? ` — أُلغيت: ${formatDate(inv.revokedAt)}` : ""}
                   </p>
                   {status === "ACTIVE" ? (
                     <button
@@ -717,15 +716,15 @@ import {
   executionOrderDtoSchema,
 } from "@/shared/contracts";
 import { formatDate, formatMoneyMinor } from "./format";
+import { parseDatetimeLocalCairo, toDatetimeLocalCairo } from "@/lib/cairo-time";
 
 type ConfirmationStatus = z.infer<typeof confirmationStatusDtoSchema>;
 type ExecutionOrder = z.infer<typeof executionOrderDtoSchema>;
 
-/** Local datetime-local value (YYYY-MM-DDTHH:mm) for a future default. */
+/** Default `datetime-local` value (YYYY-MM-DDTHH:mm) for a future
+ *  deadline, in Cairo wall time (policy: src/lib/cairo-time.ts). */
 function defaultDeadlineLocal(hoursAhead = 48): string {
-  const d = new Date(Date.now() + hoursAhead * 60 * 60 * 1000);
-  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 16);
+  return toDatetimeLocalCairo(new Date(Date.now() + hoursAhead * 60 * 60 * 1000));
 }
 
 /**
@@ -804,6 +803,11 @@ export function ConfirmationSection({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!deadline) return setError("حدّد موعد انتهاء جولة التأكيد.");
+                // datetime-local carries no timezone: the picked wall
+                // time is Cairo wall time (policy: lib/cairo-time.ts),
+                // never `new Date(deadline)` (device-local).
+                const parsed = parseDatetimeLocalCairo(deadline);
+                if (!parsed) return setError("صيغة موعد انتهاء جولة التأكيد غير صحيحة.");
                 void run(
                   "open",
                   () =>
@@ -812,7 +816,7 @@ export function ConfirmationSection({
                       body: {
                         expectedRevision: groupRevision,
                         offerVersionId: currentOfferVersionId,
-                        deadline: new Date(deadline).toISOString(),
+                        deadline: parsed.toISOString(),
                       },
                     }),
                   "جولة التأكيد مفتوحة — أبلغ المشاركين بتأكيد كمياتهم قبل الموعد.",
@@ -820,7 +824,7 @@ export function ConfirmationSection({
               }}
             >
               <label className="label" htmlFor="confirm-deadline">
-                موعد انتهاء جولة التأكيد *
+                موعد انتهاء جولة التأكيد (بتوقيت القاهرة) *
               </label>
               <input
                 id="confirm-deadline"
@@ -845,7 +849,7 @@ export function ConfirmationSection({
       {lifecycle === "CONFIRMING" && round ? (
         <div className="mt-3">
           <p className="text-sm font-bold" role="status">
-            جولة التأكيد مفتوحة — تنتهي {formatDate(round.deadline)}
+            جولة التأكيد مفتوحة — تنتهي {formatDate(round.deadline)} (بتوقيت القاهرة)
           </p>
           <p className="mt-2 text-sm">
             مؤكد: <strong>{confirmedUnits} وحدة</strong> ({status?.confirmedParticipants ?? 0} مشارك)
@@ -903,6 +907,13 @@ export function ConfirmationSection({
             aria-label="إعادة فتح التجميع"
             onSubmit={(e) => {
               e.preventDefault();
+              // The picked wall time is Cairo wall time (policy:
+              // lib/cairo-time.ts), never `new Date(...)` (device-local).
+              const parsed =
+                reopenDeadline === "" ? null : parseDatetimeLocalCairo(reopenDeadline);
+              if (reopenDeadline !== "" && !parsed) {
+                return setError("صيغة موعد انتهاء التجميع غير صحيحة.");
+              }
               void run(
                 "reopen",
                 () =>
@@ -910,9 +921,7 @@ export function ConfirmationSection({
                     method: "POST",
                     body: {
                       expectedRevision: groupRevision,
-                      ...(reopenDeadline !== ""
-                        ? { collectionDeadline: new Date(reopenDeadline).toISOString() }
-                        : {}),
+                      ...(parsed ? { collectionDeadline: parsed.toISOString() } : {}),
                     },
                   }),
                 "تمت إعادة فتح التجميع — عادت التأكيدات إلى حجوزات.",
@@ -920,7 +929,7 @@ export function ConfirmationSection({
             }}
           >
             <label className="label" htmlFor="reopen-deadline">
-              موعد جديد لانتهاء التجميع (اختياري)
+              موعد جديد لانتهاء التجميع (اختياري — بتوقيت القاهرة)
             </label>
             <input
               id="reopen-deadline"

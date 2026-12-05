@@ -225,7 +225,7 @@ function PublicGroupArticle({ group }: { group: PublicGroupViewDto }) {
       <dl className="mt-5 space-y-2 border-t border-border pt-4 text-sm">
         <div className="flex justify-between gap-4">
           <dt className="text-muted">ينتهي التجميع</dt>
-          <dd className="font-bold">{formatDate(group.collectionDeadline)}</dd>
+          <dd className="font-bold">{formatDate(group.collectionDeadline)} (بتوقيت القاهرة)</dd>
         </div>
         <div className="flex justify-between gap-4">
           <dt className="text-muted">الدفع</dt>
@@ -307,12 +307,18 @@ function AuthorizedGroupArticle({ group }: { group: AuthorizedGroupDetailDto }) 
       <dl className="mt-5 space-y-2 border-t border-border pt-4 text-sm">
         <div className="flex justify-between gap-4">
           <dt className="text-muted">ينتهي التجميع</dt>
-          <dd className="font-bold">{formatDate(group.collectionDeadline)}</dd>
+          <dd className="font-bold">{formatDate(group.collectionDeadline)} (بتوقيت القاهرة)</dd>
         </div>
         {group.confirmationDeadline ? (
           <div className="flex justify-between gap-4">
             <dt className="text-muted">ينتهي التأكيد</dt>
-            <dd className="font-bold">{formatDate(group.confirmationDeadline)}</dd>
+            <dd className="font-bold">{formatDate(group.confirmationDeadline)} (بتوقيت القاهرة)</dd>
+          </div>
+        ) : null}
+        {group.fulfillmentDueAt ? (
+          <div className="flex justify-between gap-4">
+            <dt className="text-muted">موعد التوصيل المتوقع</dt>
+            <dd className="font-bold">{formatDate(group.fulfillmentDueAt)} (بتوقيت القاهرة)</dd>
           </div>
         ) : null}
         <div className="flex justify-between gap-4">

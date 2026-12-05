@@ -1,6 +1,7 @@
 /** Shared formatting + Arabic labels for B01 pages (no I/O, no secrets). */
 
 import { computeTotal } from "@/shared/money";
+import { CAIRO_TIME_ZONE } from "@/lib/cairo-time";
 
 const egp = new Intl.NumberFormat("ar-EG", {
   style: "currency",
@@ -24,6 +25,13 @@ export function poundsToMinor(pounds: string): string | null {
   return String(BigInt(whole) * 100n + BigInt((frac + "00").slice(0, 2) || "0"));
 }
 
+/**
+ * Format an ISO instant for display. ALWAYS Africa/Cairo wall time
+ * (see the timezone policy in src/lib/cairo-time.ts) — the same
+ * instant renders identically on the server, on the organizer's
+ * device and on a participant's device abroad. Invalid input renders
+ * as "—", never a rolled-over or device-local date.
+ */
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -31,7 +39,7 @@ export function formatDate(iso: string | null | undefined): string {
   return new Intl.DateTimeFormat("ar-EG", {
     dateStyle: "medium",
     timeStyle: "short",
-    timeZone: "Africa/Cairo",
+    timeZone: CAIRO_TIME_ZONE,
   }).format(d);
 }
 

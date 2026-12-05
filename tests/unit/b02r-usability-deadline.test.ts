@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { deadlineError, normalizeDigits, parseDeadlineInput } from "@/lib/deadline-input";
+import { cairoWallParts } from "@/lib/cairo-time";
 
 describe("parseDeadlineInput", () => {
   it("accepts ISO-like values with T or space, with or without seconds", () => {
@@ -15,14 +16,54 @@ describe("parseDeadlineInput", () => {
       const parsed = parseDeadlineInput(value);
       expect(parsed.ok).toBe(true);
       if (parsed.ok) {
-        expect(parsed.date.getFullYear()).toBe(2030);
-        expect(parsed.date.getMonth()).toBe(11);
-        expect(parsed.date.getDate()).toBe(5);
-        expect(parsed.date.getHours()).toBe(23);
-        expect(parsed.date.getMinutes()).toBe(59);
+        // Cairo wall time, winter (UTC+2): 23:59 Cairo == 21:59 UTC
+        // (23:59:30 -> 21:59:30 UTC). Device-local getters are
+        // deliberately NOT used: the result must not depend on the
+        // device's timezone.
+        expect(cairoWallParts(parsed.date)).toMatchObject({
+          year: 2030, month: 12, day: 5, hour: 23, minute: 59,
+        });
         expect(parsed.iso).toBe(parsed.date.toISOString());
       }
     }
+    const winter = parseDeadlineInput("2030-12-05T23:59");
+    expect(winter.ok).toBe(true);
+    if (winter.ok) expect(winter.iso).toBe("2030-12-05T21:59:00.000Z");
+    const withSeconds = parseDeadlineInput("2030-12-05 23:59:30");
+    expect(withSeconds.ok).toBe(true);
+    if (withSeconds.ok) expect(withSeconds.iso).toBe("2030-12-05T21:59:30.000Z");
+  });
+
+  it("uses the summer offset in summer (UTC+3, never a hardcoded +2)", () => {
+    const parsed = parseDeadlineInput("2030-07-05 23:59");
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.iso).toBe("2030-07-05T20:59:00.000Z");
+  });
+
+  it("is identical on a device outside Egypt (typed wall time is Cairo wall time)", () => {
+    const prevTz = process.env.TZ;
+    try {
+      for (const tz of ["America/New_York", "Pacific/Kiritimati", "UTC"]) {
+        process.env.TZ = tz;
+        const parsed = parseDeadlineInput("2030-12-05 23:59");
+        expect(parsed.ok).toBe(true);
+        if (parsed.ok) expect(parsed.iso).toBe("2030-12-05T21:59:00.000Z");
+      }
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+    }
+  });
+
+  it("resolves DST gap and fold wall times like cairo-time does", () => {
+    // Spring-forward gap: 2026-04-24 00:30 never occurs -> 01:00 wall.
+    const gap = parseDeadlineInput("2026-04-24 00:30");
+    expect(gap.ok).toBe(true);
+    if (gap.ok) expect(gap.iso).toBe("2026-04-23T22:00:00.000Z");
+    // Autumn fold: 2026-10-29 23:30 occurs twice -> first occurrence.
+    const fold = parseDeadlineInput("2026-10-29 23:30");
+    expect(fold.ok).toBe(true);
+    if (fold.ok) expect(fold.iso).toBe("2026-10-29T20:30:00.000Z");
   });
 
   it("accepts a date alone as end of day (23:59), year-first or day-first", () => {
@@ -30,8 +71,8 @@ describe("parseDeadlineInput", () => {
       const parsed = parseDeadlineInput(value);
       expect(parsed.ok).toBe(true);
       if (parsed.ok) {
-        expect(parsed.date.getHours()).toBe(23);
-        expect(parsed.date.getMinutes()).toBe(59);
+        expect(cairoWallParts(parsed.date)).toMatchObject({ hour: 23, minute: 59 });
+        expect(parsed.iso).toBe("2030-12-05T21:59:00.000Z");
       }
     }
   });
@@ -40,10 +81,8 @@ describe("parseDeadlineInput", () => {
     const parsed = parseDeadlineInput("05/12/2030 10:30");
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.date.getMonth()).toBe(11);
-      expect(parsed.date.getDate()).toBe(5);
-      expect(parsed.date.getHours()).toBe(10);
-      expect(parsed.date.getMinutes()).toBe(30);
+      expect(cairoWallParts(parsed.date)).toMatchObject({ year: 2030, month: 12, day: 5, hour: 10, minute: 30 });
+      expect(parsed.iso).toBe("2030-12-05T08:30:00.000Z");
     }
   });
 
@@ -51,7 +90,10 @@ describe("parseDeadlineInput", () => {
     expect(normalizeDigits("٢٠٢٦-١٢-٠٥ ٢٣:٥٩")).toBe("2026-12-05 23:59");
     const parsed = parseDeadlineInput("٢٠٣٠-١٢-٠٥ ٢٣:٥٩");
     expect(parsed.ok).toBe(true);
-    if (parsed.ok) expect(parsed.date.getFullYear()).toBe(2030);
+    if (parsed.ok) {
+      expect(cairoWallParts(parsed.date)).toMatchObject({ year: 2030, month: 12, day: 5, hour: 23, minute: 59 });
+      expect(parsed.iso).toBe("2030-12-05T21:59:00.000Z");
+    }
   });
 
   it("rejects garbage, impossible dates, and out-of-range times (never rolls over)", () => {

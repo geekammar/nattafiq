@@ -348,11 +348,11 @@ export default function CreateWizard() {
               required
             />
             <p className="mt-1 text-sm text-muted">
-              اكتب التاريخ والوقت — {DEADLINE_FORMAT_HINT} — أو اليوم فقط (مثال: 2026-12-05) فيُحفظ نهاية اليوم 23:59.
+              اكتب التاريخ والوقت بتوقيت القاهرة — {DEADLINE_FORMAT_HINT} — أو اليوم فقط (مثال: 2026-12-05) فيُحفظ نهاية اليوم 23:59.
             </p>
             {parsedDeadline?.ok ? (
               <p className="mt-1 text-sm font-bold text-success" role="status">
-                سيُحفظ كـ: {formatDate(parsedDeadline.iso)}
+                سيُحفظ كـ: {formatDate(parsedDeadline.iso)} (بتوقيت القاهرة)
               </p>
             ) : deadline.trim() !== "" ? (
               <p className="mt-1 text-sm font-bold text-danger">
@@ -403,7 +403,7 @@ export default function CreateWizard() {
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted">ينتهي التجميع</dt>
-              <dd>{parsedDeadline?.ok ? formatDate(parsedDeadline.iso) : deadline}</dd>
+              <dd>{parsedDeadline?.ok ? `${formatDate(parsedDeadline.iso)} (بتوقيت القاهرة)` : deadline}</dd>
             </div>
             {offer.supplierName.trim() !== "" ? (
               <div className="flex justify-between gap-4">

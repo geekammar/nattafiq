@@ -22,7 +22,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { notifyGroupChanged } from "./freshness";
-import { formatMoneyMinor } from "./format";
+import { formatDate, formatMoneyMinor } from "./format";
 import type { z } from "zod";
 import { participationDtoSchema } from "@/shared/contracts";
 
@@ -129,7 +129,7 @@ export default function ParticipationActions({
       ) : acceptedCurrent ? (
         <p className="card border-s-4 border-success bg-success-soft text-sm font-bold" role="status">
           قبلتَ العرض الحالي.
-          {participation.acceptedAt ? ` (قُبل في ${new Date(participation.acceptedAt).toLocaleString("ar-EG")})` : ""}
+          {participation.acceptedAt ? ` (قُبل في ${formatDate(participation.acceptedAt)})` : ""}
         </p>
       ) : currentOfferVersionId !== null &&
         currentPricingKind === "FINAL" &&
@@ -163,7 +163,7 @@ export default function ParticipationActions({
         >
           <h2 className="text-lg">تأكيد المشاركة</h2>
           <p className="mt-1 text-sm text-muted">
-            جولة التأكيد مفتوحة حتى {new Date(confirmationRound.deadline).toLocaleString("ar-EG")}.
+            جولة التأكيد مفتوحة حتى {formatDate(confirmationRound.deadline)} (بتوقيت القاهرة).
             بتأكيدك، تثبّت كميتك ({participation.quantity} وحدة) على العرض الحالي بشروطه وسعره النهائي،
             وتُشمل في الطلب الخارجي عند التنفيذ.
           </p>

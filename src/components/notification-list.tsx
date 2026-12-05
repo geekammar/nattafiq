@@ -10,14 +10,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
+import { formatDate } from "./format";
 import type { NotificationDto } from "@/modules/notifications/service";
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString("ar-EG", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
 
 export default function NotificationList({
   initial,

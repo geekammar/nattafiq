@@ -203,7 +203,7 @@ export default async function OrganizerDashboardPage({ params }: { params: Promi
           <ul className="mt-2 list-disc space-y-1 pe-4 text-sm">
             {pending.length > 0 ? <li>بانتظار موافقتك: {pending.length} طلب انضمام</li> : null}
             {waitlisted.length > 0 ? <li>في قائمة الانتظار: {waitlisted.length} مشارك</li> : null}
-            {expiringSoon ? <li>ينتهي التجميع قريبًا: {formatDate(group.collectionDeadline)}</li> : null}
+            {expiringSoon ? <li>ينتهي التجميع قريبًا: {formatDate(group.collectionDeadline)} (بتوقيت القاهرة)</li> : null}
           </ul>
         </div>
       )}
@@ -230,7 +230,7 @@ export default async function OrganizerDashboardPage({ params }: { params: Promi
         <div className="mt-4">
           <ProgressBar reserved={group.reservedUnits} min={group.minUnits} max={group.maxUnits} />
           <p className="mt-1 text-sm text-muted">
-            {group.participantCount} مشارك حاجز — ينتهي {formatDate(group.collectionDeadline)}
+            {group.participantCount} مشارك حاجز — ينتهي {formatDate(group.collectionDeadline)} (بتوقيت القاهرة)
           </p>
         </div>
         <div className="mt-4">
@@ -260,6 +260,11 @@ export default async function OrganizerDashboardPage({ params }: { params: Promi
       {hasOrder && order ? (
         <section className="card mt-4" aria-labelledby="fulfillment-heading">
           <h2 id="fulfillment-heading" className="text-xl">الطلب والتوصيل</h2>
+          {group.fulfillmentDueAt ? (
+            <p className="mt-2 text-sm font-bold">
+              موعد التوصيل المتوقع: {formatDate(group.fulfillmentDueAt)} (بتوقيت القاهرة)
+            </p>
+          ) : null}
           <p className="mt-2 text-sm text-muted">
             إجمالي الطلب: {formatMoneyMinor(order.totalMinor)} — {order.quantityTotal} وحدة — سُجّل{" "}
             {formatDate(order.executedAt)}

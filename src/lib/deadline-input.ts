@@ -15,13 +15,22 @@
  *     Egypt; day is always first in the slash/dash forms)
  *   - Arabic-Indic digits (`٢٠٢٦-١٢-٠٥ ٢٣:٥٩`) are normalized.
  *
- * Values are interpreted in the user's LOCAL timezone, exactly like
- * `datetime-local` was — the server still receives an ISO UTC string
- * and still enforces "in the future" itself (groups/service
- * createGroup: DEADLINE_PASSED). Validation is strict: out-of-range
- * components (month 13, 30 February, hour 25) are rejected, never
- * silently rolled over by the Date constructor.
+ * Values are interpreted as CAIRO wall time (timezone policy in
+ * src/lib/cairo-time.ts) — NOT the device's local timezone. The old
+ * version parsed with `new Date(year, month - 1, ...)` (device-local),
+ * so the same typed "23:59" stored a different instant on a device
+ * outside Egypt than on one in Cairo, and the stored instant drifted
+ * from the wall time every display showed. The server still receives
+ * an ISO UTC string and still enforces "in the future" itself
+ * (groups/service createGroup: DEADLINE_PASSED). Validation is strict:
+ * out-of-range components (month 13, 30 February, hour 25) are
+ * rejected, never silently rolled over by the Date constructor.
+ * DST gap/fold handling follows cairo-time.ts: a gap wall time
+ * resolves to the first valid instant after the gap, a fold wall time
+ * to its first occurrence.
  */
+
+import { cairoWallToUtcOrNull } from "./cairo-time";
 
 export type DeadlineParseResult =
   | { ok: true; date: Date; iso: string }
@@ -46,34 +55,12 @@ function strictDate(
   minute: number,
   second: number,
 ): Date | null {
-  if (
-    !Number.isInteger(year) ||
-    !Number.isInteger(month) ||
-    !Number.isInteger(day) ||
-    !Number.isInteger(hour) ||
-    !Number.isInteger(minute) ||
-    !Number.isInteger(second)
-  ) {
-    return null;
-  }
-  if (month < 1 || month > 12) return null;
-  if (hour < 0 || hour > 23) return null;
-  if (minute < 0 || minute > 59) return null;
-  if (second < 0 || second > 59) return null;
-  // The Date constructor rolls 30 February over to March — reject by
-  // round-tripping the components instead of trusting the rollover.
-  const date = new Date(year, month - 1, day, hour, minute, second);
-  if (
-    date.getFullYear() !== year ||
-    date.getMonth() !== month - 1 ||
-    date.getDate() !== day ||
-    date.getHours() !== hour ||
-    date.getMinutes() !== minute ||
-    date.getSeconds() !== second
-  ) {
-    return null;
-  }
-  return date;
+  // Cairo wall time (policy: src/lib/cairo-time.ts). The old code used
+  // `new Date(year, month - 1, ...)` — device-local — so the same typed
+  // deadline stored a different instant abroad than in Cairo.
+  // cairoWallToUtcOrNull also rejects impossible dates (30 February)
+  // instead of rolling them over.
+  return cairoWallToUtcOrNull({ year, month, day, hour, minute, second });
 }
 
 function parseTimePart(part: string | undefined, dateOnly: boolean): { hour: number; minute: number; second: number } | null {
