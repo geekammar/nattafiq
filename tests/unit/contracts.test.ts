@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   confirmParticipationSchema,
   createGroupSchema,
+  funnelEventSchema,
   healthResponseSchema,
   joinGroupSchema,
   offerPayloadSchema,
@@ -112,5 +113,19 @@ describe("Zod contracts (strict: unknown keys rejected)", () => {
         time: new Date().toISOString(),
       }).success,
     ).toBe(true);
+  });
+
+  it("funnel events accept only the four client funnel names (C19)", () => {
+    for (const event of ["group_viewed", "join_intent", "auth_started", "auth_completed"]) {
+      expect(funnelEventSchema.safeParse({ event }).success).toBe(true);
+    }
+    // Reservation completion is server-side only (reservation_created)
+    // and must never arrive through this endpoint.
+    expect(funnelEventSchema.safeParse({ event: "reservation_completed" }).success).toBe(false);
+    expect(funnelEventSchema.safeParse({ event: "reservation_created" }).success).toBe(false);
+    expect(funnelEventSchema.safeParse({ event: "share_clicked" }).success).toBe(false);
+    // Strict: no quantity, identity, or extra payload smuggled in.
+    expect(funnelEventSchema.safeParse({ event: "group_viewed", quantity: 3 }).success).toBe(false);
+    expect(funnelEventSchema.safeParse({ event: "group_viewed", userId: "u1" }).success).toBe(false);
   });
 });

@@ -14,10 +14,12 @@ founder-console endpoints are B02 additive contract entries (not in
 Technical Design §5) — see C16; they were flipped to IMPLEMENTED at the
 B02 integration (2026-11-30) once the workstream routes existed. The 15
 B02 endpoints from Technical Design §5 plus these 8 additive entries make
-23 B02 entries in total, all implemented. The B02 final closure (§4,
-2026-12-05) adds 2 more additive B02 entries — the group-history and
-my-history reads (see C19) — making 25 B02 entries in total, all
-implemented. They are read-only views over the existing immutable
+23 B02 entries in total, all implemented. The B02 final closure
+(2026-12-05) adds 4 more additive B02 entries — the group-history
+and my-history reads (§4, see C19), the membership-revocation
+endpoint (§5, see C20) and the funnel-event endpoint (§8, see
+C21) — making 27 B02 entries in total, all implemented. The
+history reads are read-only views over the existing immutable
 records and needed no schema change. Web Push DELIVERY itself is
 PENDING (no VAPID keys, no push sender wired — see
 docs/b02-notifications-web-push.md); only the subscription-storage and
@@ -73,6 +75,7 @@ JSON, `bigint` on the server. No floats.
 | POST /admin/groups/:id/resume | A | Resume group (reason); does not extend deadlines | required | modules/trust | B01 | ✅ IMPLEMENTED |
 | POST /admin/users/:id/suspend | A | Suspend user (reason); revoke sessions; local deny | required | modules/identity | B01 | ✅ IMPLEMENTED |
 | POST /groups/:id/share-intent | V | Record a share-intent event (channel); analytics only, not proof of delivery (additive, C14) | n/a | modules/analytics | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/funnel-event | V | Record one frictionless-auth funnel event (group_viewed \| join_intent \| auth_started \| auth_completed); analytics only, privacy-preserving, deduplicated per event + group + actor + UTC day; reservation completion reuses server-side `reservation_created` (additive, C21) | n/a | modules/analytics | B02 | ✅ IMPLEMENTED |
 | POST /groups/:id/confirmation-rounds | O | Open confirmation round; FINAL offer, min, supplier acceptance source; freezes terms | required | modules/commitment | B02 | ✅ IMPLEMENTED |
 | POST /participations/:id/confirm | M | Confirm in current round; exact snapshot; server returns computed total | required | modules/commitment | B02 | ✅ IMPLEMENTED |
 | POST /groups/:id/reopen | O | Reopen collection; invalidates round; valid announced deadline | required | modules/commitment | B02 | ✅ IMPLEMENTED |

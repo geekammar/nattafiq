@@ -109,6 +109,21 @@ export function clearJoinIntent(storage: IntentStorage | null | undefined): void
   }
 }
 
+/**
+ * True when a stored intent key exists at all — even one that is
+ * malformed, mismatched or expired. Lets the join form tell the user
+ * their earlier quantity choice no longer applies (offer changed /
+ * intent expired) instead of silently resetting to 1.
+ */
+export function hasStoredJoinIntent(storage: IntentStorage | null | undefined): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(JOIN_INTENT_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /** `sessionStorage` when available (browser), null during SSR / when blocked. */
 export function getSessionStorage(): IntentStorage | null {
   try {
@@ -129,4 +144,8 @@ export function loadJoinIntentFromSession(now: number = Date.now()): JoinIntent 
 
 export function clearJoinIntentFromSession(): void {
   clearJoinIntent(getSessionStorage());
+}
+
+export function hasStoredJoinIntentFromSession(): boolean {
+  return hasStoredJoinIntent(getSessionStorage());
 }

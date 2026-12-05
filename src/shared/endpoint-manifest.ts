@@ -100,6 +100,12 @@ export const ENDPOINT_MANIFEST: readonly EndpointEntry[] = [
   { method: "POST", path: "/admin/users/:id/suspend", actor: "A", purpose: "Suspend a user (reason). Revokes sessions; local deny on every sensitive request.", idempotency: "required", ownerModule: "modules/identity", batch: "B01", status: "IMPLEMENTED" },
   // --- B01 (C14): additive analytics endpoint, not in Technical Design §5.
   { method: "POST", path: "/groups/:id/share-intent", actor: "V", purpose: "Record a share-intent event (channel). Analytics only — intent, not proof of delivery. No business state changes.", idempotency: "n/a", ownerModule: "modules/analytics", batch: "B01", status: "IMPLEMENTED" },
+  // --- B02 closure §8 (C21): additive analytics endpoint, not in
+  // Technical Design §5. Frictionless-auth funnel (group_viewed,
+  // join_intent, auth_started, auth_completed). Analytics only; the
+  // reservation step reuses the existing server-side
+  // `reservation_created` product event from the join transaction.
+  { method: "POST", path: "/groups/:id/funnel-event", actor: "V", purpose: "Record one frictionless-auth funnel event (group_viewed | join_intent | auth_started | auth_completed). Analytics only — privacy-preserving (event name + group id; pseudonymous actor), deduplicated per event + group + actor + UTC day. No business state changes.", idempotency: "n/a", ownerModule: "modules/analytics", batch: "B02", status: "IMPLEMENTED" },
   // --- B02: confirmation, execution, payment, fulfillment ----------------
   { method: "POST", path: "/groups/:id/confirmation-rounds", actor: "O", purpose: "Open a confirmation round (expectedRevision, offerVersionId, deadline). FINAL offer, minimum, current terms, supplier acceptance source. Freezes terms.", idempotency: "required", ownerModule: "modules/commitment", batch: "B02", status: "IMPLEMENTED" },
   { method: "POST", path: "/participations/:id/confirm", actor: "M", purpose: "Confirm in the current round (roundId, offerVersionId, quantity, acceptedTerms, optional acknowledgeExternalRisk). Exact current snapshot; server returns the computed total.", idempotency: "required", ownerModule: "modules/commitment", batch: "B02", status: "IMPLEMENTED" },

@@ -313,7 +313,7 @@ that wins. Nothing here is silently resolved. The source documents in
 - **Wins:** Founder-authorized integrated repair (2026-12-02); live
   acceptance defect 4; coordinator integration decision.
 
-## C19 — Historical agreement reads are additive B02 endpoints over existing immutable records; no schema change
+
 
 - **Conflict:** The focused security review (2026-12-05) recorded a
   MEDIUM FAIL: there is no read path for historical agreements — only
@@ -344,3 +344,30 @@ that wins. Nothing here is silently resolved. The source documents in
 - **Wins:** Founder-authorized B02 final closure (2026-12-05), §4;
   focused security review MEDIUM FAIL 2; live-acceptance requirement
   for accurate historical quantities on ordered/completed groups.
+
+## C21 — Frictionless-auth funnel events have no endpoint in Technical Design §5
+
+- **Conflict/uncertainty:** The founder-approved frictionless-auth
+  decision requires privacy-preserving funnel events (group view, join
+  intent, auth start, auth completion, reservation completion), but
+  Technical Design §5 defines no endpoint for recording them. The
+  manifest must not invent incompatible endpoints.
+- **Resolution:** B02 final closure (§8) adds one additive analytics
+  endpoint, `POST /groups/:id/funnel-event`, following the C14
+  precedent (additive endpoint, documented as such; no existing
+  contract altered). It records only the first four events, for public
+  ACTIVE groups only (unknown / private / suspended groups are a
+  neutral NOT_FOUND, like share-intent), with no quantity, identity,
+  token or personal data — the actor is stored pseudonymously — and
+  deduplicated per event + group + actor + UTC day. Reservation
+  completion needs no new endpoint: it is the existing server-side
+  `reservation_created` product event emitted inside the join
+  transaction (`src/modules/participation/service.ts`), so the funnel's
+  last step can never be faked, duplicated, or lost by a client that
+  closes the tab mid-join; unknown-price interest maps to the existing
+  `interest_created` event. Funnel counts are surfaced in the founder
+  summary (`getFounderSummary`, counts only, no per-user data).
+  Documented in `docs/API_CONTRACTS.md` and
+  `src/shared/endpoint-manifest.ts`.
+- **Wins:** Founder-approved frictionless-auth decision; B02 closure
+  §8; C14 precedent for additive analytics endpoints.

@@ -15,3 +15,16 @@ export function getSafeReturnUrl(raw: string | string[] | undefined, fallback = 
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return fallback;
   return value;
 }
+
+/**
+ * Append a validated same-origin return URL to an auth page path
+ * (frictionless auth §8): a guest who starts on /sign-in and taps
+ * "create an account" inside Clerk must not lose the group they came
+ * from — the sign-up page then returns them to the same group, and
+ * vice versa. An unsafe return URL falls back to the default, exactly
+ * like getSafeReturnUrl.
+ */
+export function withRedirectUrl(base: string, returnUrl: string | string[] | undefined): string {
+  const safe = getSafeReturnUrl(returnUrl);
+  return `${base}?redirect_url=${encodeURIComponent(safe)}`;
+}

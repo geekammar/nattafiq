@@ -42,6 +42,7 @@ import {
 import { getMyParticipationForGroup } from "@/modules/participation/service";
 import { getPageActor } from "@/components/actor";
 import JoinForm from "@/components/join-form";
+import FunnelBeacon from "@/components/funnel-beacon";
 import FreshnessSync from "@/components/freshness";
 import ReportForm from "@/components/report-form";
 import ShareButtons from "@/components/share-buttons";
@@ -420,6 +421,7 @@ export default async function PublicGroupPage({ params }: { params: Promise<{ sl
     return (
       <div className="mx-auto max-w-3xl px-4 py-8">
         <FreshnessSync slug={group.slug} lifecycle={group.lifecycle} />
+        <FunnelBeacon groupId={group.id} />
         <PublicGroupArticle group={group} />
         <div className="mt-4 space-y-4">
           {hasActiveReservation && mine ? (
@@ -467,6 +469,7 @@ export default async function PublicGroupPage({ params }: { params: Promise<{ sl
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
       <FreshnessSync slug={group.slug} lifecycle={group.lifecycle} />
+      {group.visibility === "PUBLIC_LINK" ? <FunnelBeacon groupId={group.id} /> : null}
       <AuthorizedGroupArticle group={group} />
       <div className="mt-4 space-y-4">
         {hasActiveReservation && mine ? (

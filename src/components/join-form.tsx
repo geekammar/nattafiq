@@ -4,27 +4,35 @@
  * those rules. Unknown/estimate offers never show a total as final:
  * the total is shown only for a FINAL offer with a unit price.
  *
- * Frictionless auth (B02 repair §6, focused slice): guests ALSO get
- * the quantity selector and a cost preview before signing in — no auth
- * wall before the visitor understands the value. The public DTO now
- * carries the offer's announced extras (reviewer patch 6020f9d2), so
- * the guest preview is the EXACT fee-inclusive total — computed here
- * with the authoritative shared calculator (src/shared/money.ts
- * computeTotal), the same function the server uses for the booking
- * response and the stored participation total. The server still
- * revalidates capacity, price, offer version, deadlines and
- * authorization before committing (a changed offer surfaces as
- * STALE_OFFER; an over-cap total is rejected with VALIDATION).
+ * Frictionless auth (B02 repair §6, focused slice; completed in B02
+ * closure §8): guests ALSO get the quantity selector and a cost
+ * preview before signing in — no auth wall before the visitor
+ * understands the value. Since the reviewer patch (6020f9d) the
+ * public DTO carries the offer's extra per-unit / per-participant
+ * charges, so the preview is the EXACT total including announced
+ * fees (itemized), not a subtotal — for guests exactly as for
+ * signed-in users — computed here with the authoritative shared
+ * calculator (src/shared/money.ts computeTotal), the same function
+ * the server uses for the booking response and the stored
+ * participation total. The server still revalidates capacity,
+ * price, offer version, deadlines and authorization before
+ * committing (a changed offer surfaces as STALE_OFFER; an over-cap
+ * total is rejected with VALIDATION). Unknown/estimate offers still
+ * never show a total as final.
  *
  * Intent preservation: when a guest taps "sign in to join", the
  * intended group, quantity and offer version are saved to
- * sessionStorage (see src/lib/join-intent.ts) and the sign-in link
- * carries redirect_url back to this group page, so the user returns
- * directly to the group — never to a generic dashboard — with the
- * quantity prefilled. The intent is only a prefill: the reservation
- * still needs explicit confirmation, and the server revalidates
- * capacity, price, offer version, deadlines and authorization before
- * committing (a changed offer surfaces as STALE_OFFER).
+ * sessionStorage (see src/lib/join-intent.ts) and the sign-in sheet
+ * (or its full-page fallback) carries redirect_url back to this
+ * group page, so the user returns directly to the group — never to
+ * a generic dashboard — with the quantity prefilled. The intent is
+ * only a prefill: the reservation still needs explicit confirmation,
+ * and the server revalidates capacity, price, offer version,
+ * deadlines and authorization before committing (a changed offer
+ * surfaces as STALE_OFFER). A stored intent that no longer matches
+ * this group / offer version (or expired while the guest was signing
+ * in) is discarded AND surfaced as a visible notice — never silently
+ * reset to quantity 1.
  *
  * After a successful join the page's server-rendered progress
  * (reserved units / participant count) is refreshed via
@@ -35,17 +43,20 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
+import AuthSheet from "./auth-sheet";
 import { notifyGroupChanged } from "./freshness";
 import { formatMoneyMinor } from "./format";
 import { computeTotal, minorToString } from "@/shared/money";
 import {
   clearJoinIntentFromSession,
+  hasStoredJoinIntentFromSession,
   loadJoinIntentFromSession,
   normalizeJoinQuantity,
   saveJoinIntentToSession,
 } from "@/lib/join-intent";
+import { recordFunnelEvent } from "@/lib/funnel";
 import type { z } from "zod";
 import { joinResponseSchema } from "@/shared/contracts";
 
@@ -182,6 +193,9 @@ export default function JoinForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<JoinResponse | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [staleIntent, setStaleIntent] = useState(false);
+  const authCompletedFired = useRef(false);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -190,13 +204,21 @@ export default function JoinForm({
   // but only when the intent still names THIS group and THIS offer
   // version. A changed offer discards the intent (the server also
   // revalidates at submit, so a stale intent can never silently book
-  // against changed terms). One-shot: the intent is cleared after use.
+  // against changed terms) — and the discard is SURFACED as a notice,
+  // not silent. A consumed intent also completes the auth funnel
+  // (auth_completed). One-shot: the intent is cleared after use.
   useEffect(() => {
     if (!signedIn) return;
     const intent = loadJoinIntentFromSession();
     if (intent && intent.groupId === groupId && intent.offerVersionId === offerVersionId) {
       const restored = normalizeJoinQuantity(intent.quantity);
       if (restored !== null) setQuantity(restored);
+      if (!authCompletedFired.current) {
+        authCompletedFired.current = true;
+        recordFunnelEvent(groupId, "auth_completed");
+      }
+    } else if (hasStoredJoinIntentFromSession()) {
+      setStaleIntent(true);
     }
     clearJoinIntentFromSession();
   }, [signedIn, groupId, offerVersionId]);
@@ -227,16 +249,22 @@ export default function JoinForm({
     }
   }
 
-  /** Guest entry to auth: save the intent, then go to sign-in with a
-   * safe same-origin return URL pointing back at THIS group page.
-   * The CTA is a real link (not a button) so the existing "تسجيل
-   * الدخول" link contract and middle-click/open-in-new-tab keep
-   * working; the intent save runs synchronously in onClick before
-   * navigation. A new tab has no access to this tab's sessionStorage,
-   * so an intent opened that way is simply lost and the quantity
-   * defaults to 1 — never a wrong reservation. */
+  /** Guest entry to auth: save the intent, record the funnel's join
+   * intent + auth-start steps, then open the lightweight auth sheet
+   * (bottom sheet / dialog) instead of navigating away immediately.
+   * The sheet always carries the same reliable redirect fallback —
+   * the full /sign-in page with redirect_url back to THIS group —
+   * so a guest who prefers (or needs) the full page loses nothing.
+   * The intent save runs synchronously before the sheet opens. */
   function saveIntent() {
     saveJoinIntentToSession({ groupId, offerVersionId, quantity, savedAt: Date.now() });
+  }
+
+  function openAuth() {
+    saveIntent();
+    recordFunnelEvent(groupId, "join_intent");
+    recordFunnelEvent(groupId, "auth_started");
+    setAuthOpen(true);
   }
 
   async function submit(e: React.FormEvent) {
@@ -294,13 +322,10 @@ export default function JoinForm({
           تحتاج إلى حساب موثّق قبل تأكيد الحجز — ولن يُحفظ أي حجز قبل أن تراجع التفاصيل وتؤكدها بنفسك بعد
           تسجيل الدخول.
         </p>
-        <Link
-          href={`/sign-in?redirect_url=${encodeURIComponent(pathname)}`}
-          className="btn-primary mt-4 w-full"
-          onClick={saveIntent}
-        >
+        <button type="button" className="btn-primary mt-4 w-full" onClick={openAuth}>
           تسجيل الدخول للانضمام
-        </Link>
+        </button>
+        {authOpen ? <AuthSheet returnUrl={pathname} onClose={() => setAuthOpen(false)} /> : null}
       </div>
     );
   }
@@ -330,6 +355,11 @@ export default function JoinForm({
   return (
     <form onSubmit={submit} className="card" aria-label="الانضمام إلى المجموعة">
       <h2 className="text-xl">انضم إلى المجموعة</h2>
+      {staleIntent ? (
+        <p className="mt-3 rounded-md bg-warning-soft px-3 py-2 text-sm font-bold" role="status">
+          تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
+        </p>
+      ) : null}
       <QuantityField quantity={quantity} setQuantity={setQuantity} minUnits={minUnits} maxUnits={maxUnits} />
       <TotalPreview
         pricingKind={pricingKind}

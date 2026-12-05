@@ -19,7 +19,12 @@
  */
 import { z } from "zod";
 import { ApiError } from "@/shared/errors";
-import { analyticsSummaryDtoSchema, founderConsoleSummaryDtoSchema } from "@/shared/contracts";
+import {
+  analyticsSummaryDtoSchema,
+  founderConsoleSummaryDtoSchema,
+  FUNNEL_EVENT_NAMES,
+  type FunnelEventName,
+} from "@/shared/contracts";
 
 type AnalyticsSummaryDto = z.infer<typeof analyticsSummaryDtoSchema>;
 export type FounderConsoleSummaryDto = z.infer<typeof founderConsoleSummaryDtoSchema>;
@@ -76,6 +81,11 @@ export async function getFounderSummary(): Promise<AnalyticsSummaryDto> {
     reports_created: string;
     groups_suspended: string;
     threshold_reached: string;
+    funnel_group_views: string;
+    funnel_join_intents: string;
+    funnel_auth_started: string;
+    funnel_auth_completed: string;
+    funnel_reservations_completed: string;
   }>(
     `SELECT
        (SELECT COUNT(*) FROM groups) AS groups_created,
@@ -86,7 +96,12 @@ export async function getFounderSummary(): Promise<AnalyticsSummaryDto> {
        (SELECT COUNT(*) FROM product_events WHERE event_name = 'share_clicked') AS share_intents,
        (SELECT COUNT(*) FROM abuse_reports) AS reports_created,
        (SELECT COUNT(*) FROM groups WHERE moderation = 'SUSPENDED') AS groups_suspended,
-       (SELECT COUNT(*) FROM product_events WHERE event_name = 'threshold_reached') AS threshold_reached`,
+       (SELECT COUNT(*) FROM product_events WHERE event_name = 'threshold_reached') AS threshold_reached,
+       (SELECT COUNT(*) FROM product_events WHERE event_name = 'group_viewed') AS funnel_group_views,
+       (SELECT COUNT(*) FROM product_events WHERE event_name = 'join_intent') AS funnel_join_intents,
+       (SELECT COUNT(*) FROM product_events WHERE event_name = 'auth_started') AS funnel_auth_started,
+       (SELECT COUNT(*) FROM product_events WHERE event_name = 'auth_completed') AS funnel_auth_completed,
+       (SELECT COUNT(*) FROM product_events WHERE event_name = 'reservation_created') AS funnel_reservations_completed`,
   );
   const row = res.rows[0];
   // Counts only — no per-user data, no PII. Reservation counts are
@@ -103,6 +118,60 @@ export async function getFounderSummary(): Promise<AnalyticsSummaryDto> {
     reportsCreated: Number(row.reports_created),
     groupsSuspended: Number(row.groups_suspended),
     thresholdReached: Number(row.threshold_reached),
+    funnelGroupViews: Number(row.funnel_group_views),
+    funnelJoinIntents: Number(row.funnel_join_intents),
+    funnelAuthStarted: Number(row.funnel_auth_started),
+    funnelAuthCompleted: Number(row.funnel_auth_completed),
+    funnelReservationsCompleted: Number(row.funnel_reservations_completed),
+  });
+}
+
+/**
+ * Frictionless-auth funnel event (B02 closure §8, C21) — the client
+ * half of the funnel. The reservation step is NOT recorded here: it
+ * is the existing server-side `reservation_created` product event
+ * emitted inside the join transaction, so it can never be faked,
+ * duplicated, or lost by a client that closes the tab mid-join.
+ *
+ * Privacy: the event carries no quantity, no identity, no token and
+ * no personal data — only the event name + group id; the actor is
+ * stored as a sha256 pseudonym (or null for guests), exactly like
+ * share_clicked. Dedupe is per event + group + pseudonymous actor
+ * (or "anon") + UTC day, so refreshes and double-fires cannot
+ * inflate the funnel.
+ *
+ * Scope: public ACTIVE groups only, like share-intent. A funnel event
+ * for an unknown, private or suspended group is NOT_FOUND — the
+ * endpoint must not leak whether such a group exists.
+ */
+export async function recordFunnelEvent(
+  groupId: string,
+  eventName: FunnelEventName,
+  actor: Actor | null,
+): Promise<void> {
+  if (!(FUNNEL_EVENT_NAMES as readonly string[]).includes(eventName)) {
+    throw new ApiError("VALIDATION", "event is not supported");
+  }
+  const pool = getPool();
+  const groupRes = await pool.query<{ visibility: string; moderation: string }>(
+    `SELECT visibility, moderation FROM groups WHERE id = $1`,
+    [groupId],
+  );
+  const group = groupRes.rows[0];
+  if (!group || group.visibility !== "PUBLIC_LINK" || group.moderation !== "ACTIVE") {
+    throw new ApiError("NOT_FOUND", "Group not found");
+  }
+
+  const day = new Date().toISOString().slice(0, 10);
+  const actorKey = actor?.userId ? pseudonymousActorId(actor.userId) : "anon";
+  await withTransaction(async (client) => {
+    await writeProductEvent(client, {
+      groupId,
+      pseudonymousActor: actor?.userId ? pseudonymousActorId(actor.userId) : null,
+      eventName,
+      dedupeKey: `funnel:${eventName}:${groupId}:${actorKey}:${day}`,
+      safeProperties: {},
+    });
   });
 }
 

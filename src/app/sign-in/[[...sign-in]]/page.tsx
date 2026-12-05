@@ -4,7 +4,7 @@
  * relative path before it is used as the post-sign-in destination.
  */
 import { SignIn } from "@clerk/nextjs";
-import { getSafeReturnUrl } from "@/lib/safe-redirect";
+import { getSafeReturnUrl, withRedirectUrl } from "@/lib/safe-redirect";
 
 export default async function SignInPage({
   searchParams,
@@ -31,7 +31,14 @@ export default async function SignInPage({
         سجّل دخولك بحساب Google أو برمز تحقق على بريدك الإلكتروني.
       </p>
       <div className="mt-6 w-full" dir="rtl">
-        <SignIn forceRedirectUrl={returnUrl} fallbackRedirectUrl="/account" signUpUrl="/sign-up" />
+        <SignIn
+          forceRedirectUrl={returnUrl}
+          fallbackRedirectUrl="/account"
+          // A new guest who taps "create an account" inside Clerk must
+          // not lose the group they came from: the sign-up page gets
+          // the same validated return URL (frictionless auth §8).
+          signUpUrl={withRedirectUrl("/sign-up", returnUrl)}
+        />
       </div>
     </div>
   );

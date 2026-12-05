@@ -271,6 +271,26 @@ export const shareIntentSchema = z
   })
   .strict();
 
+/**
+ * Frictionless-auth funnel events (analytics only — B02 closure §8,
+ * C21). Privacy-preserving by construction: the event name + group id
+ * only. No quantity, no identity, no token, no personal data — the
+ * actor is stored pseudonymously server-side (sha256 of the internal
+ * user id, or null for guests). "reservation_completed" is NOT in this
+ * enum: it is the existing server-side `reservation_created` product
+ * event emitted in the join transaction (plus `interest_created` for
+ * unknown-price interest), so the funnel's last step needs no client
+ * call and no new endpoint.
+ */
+export const FUNNEL_EVENT_NAMES = ["group_viewed", "join_intent", "auth_started", "auth_completed"] as const;
+export type FunnelEventName = (typeof FUNNEL_EVENT_NAMES)[number];
+
+export const funnelEventSchema = z
+  .object({
+    event: z.enum(FUNNEL_EVENT_NAMES),
+  })
+  .strict();
+
 /* ------------------------------------------------- B01 admin schemas */
 
 export const adminReviewReportSchema = z
@@ -871,5 +891,11 @@ export const analyticsSummaryDtoSchema = z
     reportsCreated: z.number().int(),
     groupsSuspended: z.number().int(),
     thresholdReached: z.number().int(),
+    /** Frictionless-auth funnel (B02 closure §8, C21): raw event counts, no per-user data. */
+    funnelGroupViews: z.number().int(),
+    funnelJoinIntents: z.number().int(),
+    funnelAuthStarted: z.number().int(),
+    funnelAuthCompleted: z.number().int(),
+    funnelReservationsCompleted: z.number().int(),
   })
   .strict();

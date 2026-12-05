@@ -3,6 +3,7 @@ import {
   JOIN_INTENT_KEY,
   JOIN_INTENT_TTL_MS,
   clearJoinIntent,
+  hasStoredJoinIntent,
   loadJoinIntent,
   normalizeJoinQuantity,
   parseJoinIntent,
@@ -99,5 +100,40 @@ describe("save/load/clear round-trip", () => {
     expect(saveJoinIntent(throwing, INTENT)).toBe(false);
     expect(loadJoinIntent(throwing, NOW)).toBeNull();
     expect(() => clearJoinIntent(throwing)).not.toThrow();
+  });
+});
+
+describe("hasStoredJoinIntent", () => {
+  it("is true for any stored key — even an expired or malformed one — and false when absent", () => {
+    const storage = memoryStorage();
+    expect(hasStoredJoinIntent(storage)).toBe(false);
+    // Expired: parse rejects it, but the key still exists, so the
+    // join form can surface a stale-intent notice instead of
+    // silently resetting the quantity.
+    storage.setItem(JOIN_INTENT_KEY, JSON.stringify({ ...INTENT, savedAt: NOW - JOIN_INTENT_TTL_MS - 1 }));
+    expect(loadJoinIntent(storage, NOW)).toBeNull();
+    expect(hasStoredJoinIntent(storage)).toBe(true);
+    // Malformed JSON: same distinction.
+    storage.setItem(JOIN_INTENT_KEY, "{not json");
+    expect(loadJoinIntent(storage, NOW)).toBeNull();
+    expect(hasStoredJoinIntent(storage)).toBe(true);
+    clearJoinIntent(storage);
+    expect(hasStoredJoinIntent(storage)).toBe(false);
+  });
+
+  it("fails soft when storage is unavailable or throws", () => {
+    expect(hasStoredJoinIntent(null)).toBe(false);
+    const throwing: IntentStorage = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+      removeItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    expect(hasStoredJoinIntent(throwing)).toBe(false);
   });
 });
