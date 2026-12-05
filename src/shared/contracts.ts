@@ -198,6 +198,37 @@ export const rejectParticipationSchema = z
   .strict();
 
 /**
+ * Membership revocation (B02c §5, ADR-005) — the explicit, authorized
+ * membership management operation. Owner-only; the reason is required
+ * and is stored in the audit trail (never a silent removal). The
+ * service additionally enforces the post-execution guard: a member
+ * who is part of an executed order, holds a live payment obligation
+ * or an open dispute, or has an open abuse report on the group cannot
+ * be revoked — the revoke is refused (CONFLICT), never silently
+ * applied. Revoking an active (non-executed) member cancels their
+ * live participation; their rows and audit history are never deleted.
+ */
+export const revokeMembershipSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    reason: plainText(500).refine((v) => v.trim().length >= 1, "reason is required"),
+  })
+  .strict();
+
+/** Result of a membership revocation: the membership state after the
+ *  operation plus the participation state it left behind (null when
+ *  the member held no live participation). */
+export const membershipDtoSchema = z
+  .object({
+    groupId: uuidSchema,
+    userId: uuidSchema,
+    status: z.enum(["PENDING", "APPROVED", "REVOKED"]),
+    revokedAt: isoDateSchema.nullable(),
+    participationState: z.string().nullable(),
+  })
+  .strict();
+
+/**
  * Quantity amendment (B02 integrated repair, ADR-004) — SUPERSEDES the
  * old B01 "quantity change clears acceptance" rule.
  *

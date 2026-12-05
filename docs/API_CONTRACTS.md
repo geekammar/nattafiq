@@ -61,6 +61,7 @@ JSON, `bigint` on the server. No floats.
 | POST /groups/:id/join | U | Join public group; unknown offer → INTERESTED; private via redeem/approval only | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/approve | O | Approve pending private join; capacity check | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/reject | O | Reject pending private join (reasonCode) | required | modules/participation | B01 | ✅ IMPLEMENTED |
+| POST /groups/:id/members/:userId/revoke | O | Revoke a member's membership (B02c §5, ADR-005): expectedRevision + reason required; cancels a live participation; REFUSED while the member is part of an executed order or holds a live payment obligation / open dispute; audited, member notified (additive, C20) | required | modules/participation | B02 | ✅ IMPLEMENTED |
 | PATCH /participations/:id/quantity | M | Explicit quantity amendment (ADR-004): current offerVersionId + amendmentConsent: true required; RESERVED keeps its acceptance at the amended quantity and server-recalculated total; COLLECTING only; failed amendment changes nothing; audit `participation_quantity_amended` | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/accept-offer | M | Accept current FINAL offer; capacity re-checked | required | modules/participation | B01 | ✅ IMPLEMENTED |
 | POST /participations/:id/withdraw | M | Withdraw own participation before execution | required | modules/participation | B01 | ✅ IMPLEMENTED |

@@ -394,6 +394,15 @@ describe.runIf(hasDb)("B02 confirmation + execution (real PostgreSQL)", () => {
        VALUES ($1, $2, $3, 'INTERESTED', 2)`,
       [interestedId, groupId, interested],
     );
+    // A real INTERESTED participation always carries an APPROVED
+    // membership (join creates both rows) — the fixture includes it
+    // so this asserts the state rule, not the membership gate
+    // (B02c §5: the membership recheck runs before the state checks).
+    await pool.query(
+      `INSERT INTO group_memberships (group_id, user_id, status, approved_at)
+       VALUES ($1, $2, 'APPROVED', now())`,
+      [groupId, interested],
+    );
     await expectApiError(
       confirmParticipation(
         actor(interested),

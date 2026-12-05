@@ -142,13 +142,27 @@ export async function submitReport(opts: {
     if (groupRow.visibility === "PRIVATE") {
       // No leak: a private group the caller cannot see is NOT_FOUND,
       // never FORBIDDEN. The owner and approved members may report.
+      // B02c §5 rule 5: a REVOKED member — or a member with any
+      // participation row (e.g. withdrawn) — may still report. Abuse
+      // reporting is a safety channel, not a commercial action, and
+      // revocation must never be usable to silence a member who wants
+      // to report the organizer. A stranger with no membership and no
+      // participation still gets NOT_FOUND.
       const authorized =
         actor?.userId === groupRow.owner_id ||
         (actor?.userId
           ? (
               await client.query<{ n: string }>(
                 `SELECT COUNT(*) AS n FROM group_memberships
-                  WHERE group_id = $1 AND user_id = $2 AND status = 'APPROVED'`,
+                  WHERE group_id = $1 AND user_id = $2
+                    AND status IN ('APPROVED', 'REVOKED')`,
+                [groupId, actor.userId],
+              )
+            ).rows[0].n !== "0" ||
+            (
+              await client.query<{ n: string }>(
+                `SELECT COUNT(*) AS n FROM participations
+                  WHERE group_id = $1 AND user_id = $2`,
                 [groupId, actor.userId],
               )
             ).rows[0].n !== "0"

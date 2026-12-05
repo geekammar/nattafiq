@@ -19,6 +19,7 @@
  */
 export const NOTIFICATION_EVENTS = [
   "MEMBERSHIP_APPROVED",
+  "MEMBERSHIP_REVOKED",
   "FINAL_OFFER_AVAILABLE",
   "OFFER_CHANGED",
   "MINIMUM_REACHED",
@@ -50,6 +51,10 @@ export const NOTIFICATION_COPY: Record<
   MEMBERSHIP_APPROVED: {
     title: "تمت الموافقة على عضويتك",
     body: "تمت الموافقة على انضمامك إلى المجموعة الخاصة. يمكنك الآن الاطلاع على العرض والمشاركة.",
+  },
+  MEMBERSHIP_REVOKED: {
+    title: "أُلغيت عضويتك في المجموعة",
+    body: "ألغى المنظم عضويتك في هذه المجموعة. مشاركاتك السابقة والاتفاقات المنفذة الخاصة بك محفوظة ويمكنك مراجعتها من مشاركاتي.",
   },
   FINAL_OFFER_AVAILABLE: {
     title: "العرض النهائي متاح الآن",

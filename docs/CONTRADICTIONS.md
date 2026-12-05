@@ -244,6 +244,28 @@ that wins. Nothing here is silently resolved. The source documents in
 - **Wins:** B02 mission §5/§6 + B02 briefing §1c/§1d/§1e; C14 precedent
   for additive endpoints.
 
+## C20 — Membership-revocation endpoint is a B02c contract addition not present in Technical Design §5
+
+- **Conflict/uncertainty:** Technical Design §5 defines no endpoint for
+  revoking an approved member's membership (`POST
+  /groups/:id/members/:userId/revoke`). The focused security review
+  (2026-12-05) found membership suspension does not exist
+  (`membership_status` is PENDING/APPROVED/REVOKED only) and the B02c
+  closure mission §5 requires an explicit, authorized membership
+  management operation where required, with a post-execution guard.
+- **Resolution:** Add it as an additive B02 contract entry in
+  `src/shared/endpoint-manifest.ts` and `docs/API_CONTRACTS.md`,
+  following the C14/C16 precedent (additive endpoint, documented as
+  such; no existing contract altered). No schema change: it operates
+  on the existing `group_memberships` / `participations` /
+  `confirmations` / `audit_events` / `notifications` tables. The
+  decision NOT to add a membership SUSPENDED state is recorded in
+  `docs/ADR-005-membership-policy.md`, not here: revocation +
+  re-admission already covers temporary removal. Source docs are not
+  edited.
+- **Wins:** B02c closure mission §5; C14/C16 precedent for additive
+  endpoints.
+
 ## C17 — PWA vs. "no native app" is not a conflict
 
 - **Conflict (apparent only):** The MVP guardrails (AGENTS.md, Product

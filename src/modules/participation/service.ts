@@ -22,6 +22,7 @@ import type { PoolClient } from "pg";
 import type { z } from "zod";
 import {
   joinResponseSchema,
+  membershipDtoSchema,
   myParticipationSummarySchema,
   participationDtoSchema,
   rosterItemSchema,
@@ -32,6 +33,7 @@ import {
   type promoteParticipationSchema,
   type quantityPatchSchema,
   type rejectParticipationSchema,
+  type revokeMembershipSchema,
 } from "@/shared/contracts";
 import type { ParticipationDto, RosterItem } from "@/modules/groups/service";
 import { ApiError } from "@/shared/errors";
@@ -68,12 +70,15 @@ import {
   type OfferRow,
   type ParticipationRow,
 } from "@/modules/groups/service";
+import { requireActiveMembership } from "@/modules/groups/access";
 import { capacityDecision } from "./index";
 
 type JoinBody = z.infer<typeof joinGroupSchema>;
 type JoinResponse = z.infer<typeof joinResponseSchema>;
 type ApproveBody = z.infer<typeof approveParticipationSchema>;
 type RejectBody = z.infer<typeof rejectParticipationSchema>;
+type RevokeMembershipBody = z.infer<typeof revokeMembershipSchema>;
+type MembershipDto = z.infer<typeof membershipDtoSchema>;
 type QuantityBody = z.infer<typeof quantityPatchSchema>;
 type AcceptOfferBody = z.infer<typeof acceptOfferSchema>;
 type PromoteBody = z.infer<typeof promoteParticipationSchema>;
@@ -749,6 +754,266 @@ export async function rejectParticipation(
   });
 }
 
+/* ------------------------------------------- membership revocation */
+
+/**
+ * Revoke a member's membership (B02c §5, ADR-005) — the explicit,
+ * authorized membership management operation. Owner-only, under the
+ * group lock, idempotent by key and by outcome.
+ *
+ * WHY REVOCATION, NOT A NEW SUSPENSION STATE: revocation + re-admission
+ * (fresh invitation for private groups, re-join for public ones) already
+ * covers temporary removal, and account suspension + group suspension
+ * cover the temporary axes. A SUSPENDED membership state would be
+ * redundant — every gate would treat it exactly like REVOKED for
+ * current-offer access. The decision is documented in ADR-005.
+ *
+ * EFFECT: membership PENDING/APPROVED -> REVOKED (revoked_at stamped;
+ * the row and its audit history are NEVER deleted). A live
+ * participation (PENDING_APPROVAL / INTERESTED / RESERVED / WAITLISTED
+ * / CONFIRMED) is cancelled with it — otherwise a revoked member's
+ * reservation would keep consuming capacity and could be executed
+ * into an order they can no longer see. Live confirmations are
+ * invalidated (history preserved, invalidated_at set), exactly as a
+ * withdrawal does. The member is notified (MEMBERSHIP_REVOKED).
+ *
+ * POST-EXECUTION GUARD (rules 4–5): revocation is REFUSED (CONFLICT,
+ * nothing changes) while the member is part of an executed order or
+ * holds a live payment obligation / open dispute — an ORDERED
+ * participation, any fulfillment item, any non-VOIDED payment record,
+ * a live confirmation in an EXECUTED round, or an OPEN/REVIEWING
+ * abuse report on the group. Revocation must never silently erase an
+ * executed order, a payment obligation or a receipt dispute, and an
+ * organizer must not be able to cut an executed member out after the
+ * fact. A member in that position can only leave the group through
+ * the fulfillment / payment-dispute flows, never through revocation.
+ *
+ * NOT a commercial write: no assertGroupWritable — revocation stays
+ * available while the group is suspended (suspension blocks
+ * commercial writes, not membership moderation). It is also allowed
+ * in any lifecycle: a terminal group keeps its membership history,
+ * and revoking a member of a cancelled group is a no-op on access
+ * but still a recorded, audited moderation act. The organizer cannot
+ * revoke their own membership. Re-admission after revocation is a
+ * fresh invitation (private) or re-join (public); redeemInvitation
+ * accepts a CANCELLED participation row for exactly that path.
+ */
+export async function revokeMembership(
+  actor: Actor,
+  groupId: string,
+  targetUserId: string,
+  body: RevokeMembershipBody,
+  key: string,
+): Promise<MembershipDto> {
+  const verified = requireVerifiedActor(actor);
+  const actorId = verified.userId as string;
+  await expireGroupIfDue(groupId);
+  const requestHash = canonicalBodyHash({ ...body, targetUserId });
+  return withGroupLockChecked(groupId, async (client, locked) => {
+    const group = (await fetchGroupRow(client, groupId)) as GroupRow;
+    requireOwner(group, verified);
+    const idem = await checkIdempotency(client, {
+      actorId,
+      command: `memberships.revoke:${groupId}:${targetUserId}`,
+      key,
+      requestHash,
+    });
+    if (idem.kind === "replay" && idem.resultResourceId) {
+      const replayed = await client.query<{
+        status: string;
+        revoked_at: Date | null;
+      }>(
+        `SELECT status, revoked_at FROM group_memberships WHERE id = $1`,
+        [idem.resultResourceId],
+      );
+      const row = replayed.rows[0];
+      if (row) {
+        const partRes = await client.query<{ state: string }>(
+          `SELECT state FROM participations WHERE group_id = $1 AND user_id = $2`,
+          [groupId, targetUserId],
+        );
+        return membershipDtoSchema.parse({
+          groupId,
+          userId: targetUserId,
+          status: row.status,
+          revokedAt: row.revoked_at?.toISOString() ?? null,
+          participationState: partRes.rows[0]?.state ?? null,
+        });
+      }
+    }
+    checkRevision(group, body.expectedRevision);
+    if (targetUserId === group.owner_id) {
+      throw new ApiError("CONFLICT", "The organizer cannot revoke their own membership");
+    }
+    const membershipRes = await client.query<{
+      id: string;
+      status: string;
+      revoked_at: Date | null;
+    }>(
+      `SELECT id, status, revoked_at FROM group_memberships
+        WHERE group_id = $1 AND user_id = $2 FOR UPDATE`,
+      [groupId, targetUserId],
+    );
+    const membership = membershipRes.rows[0];
+    if (!membership) {
+      throw new ApiError("NOT_FOUND", "Membership not found");
+    }
+    const partRes = await client.query<ParticipationRow>(
+      `SELECT ${PARTICIPATION_COLUMNS} FROM participations
+        WHERE group_id = $1 AND user_id = $2 FOR UPDATE`,
+      [groupId, targetUserId],
+    );
+    const part = partRes.rows[0] ?? null;
+    // Already revoked: idempotent by outcome — return the current
+    // state (and record the key, so a replay is consistent).
+    if (membership.status === "REVOKED") {
+      await recordIdempotency(client, {
+        actorId,
+        command: `memberships.revoke:${groupId}:${targetUserId}`,
+        key,
+        requestHash,
+        resultCode: "200",
+        resultResourceId: membership.id,
+      });
+      return membershipDtoSchema.parse({
+        groupId,
+        userId: targetUserId,
+        status: "REVOKED",
+        revokedAt: membership.revoked_at?.toISOString() ?? null,
+        participationState: part?.state ?? null,
+      });
+    }
+    if (membership.status !== "APPROVED" && membership.status !== "PENDING") {
+      throw new ApiError("INVALID_STATE", "Membership cannot be revoked in its current state");
+    }
+
+    // Post-execution guard — every check re-reads live rows under the
+    // group lock; a refusal changes nothing.
+    const guardChecks: Array<{ sql: string; label: string }> = [
+      {
+        sql: `SELECT 1 FROM participations WHERE group_id = $1 AND user_id = $2 AND state = 'ORDERED'`,
+        label: "the member is part of an executed order",
+      },
+      {
+        sql: `SELECT 1 FROM fulfillment_items fi
+                JOIN participations p ON p.id = fi.participation_id
+               WHERE p.group_id = $1 AND p.user_id = $2`,
+        label: "the member has a fulfillment item in an executed order",
+      },
+      {
+        sql: `SELECT 1 FROM external_payment_records r
+                JOIN participations p ON p.id = r.participation_id
+               WHERE p.group_id = $1 AND p.user_id = $2 AND r.state <> 'VOIDED'`,
+        label: "the member has a live payment record",
+      },
+      {
+        sql: `SELECT 1 FROM confirmations c
+                JOIN confirmation_rounds r ON r.id = c.round_id
+                JOIN participations p ON p.id = c.participation_id
+               WHERE c.group_id = $1 AND p.user_id = $2
+                 AND c.invalidated_at IS NULL AND r.status = 'EXECUTED'`,
+        label: "the member has a live confirmation in an executed round",
+      },
+      {
+        sql: `SELECT 1 FROM abuse_reports
+               WHERE group_id = $1 AND reporter_id = $2
+                 AND state IN ('OPEN', 'REVIEWING')`,
+        label: "the member has an open abuse report on this group",
+      },
+    ];
+    for (const check of guardChecks) {
+      const hit = await client.query(check.sql, [groupId, targetUserId]);
+      if (hit.rows.length > 0) {
+        throw new ApiError(
+          "CONFLICT",
+          `Membership cannot be revoked while ${check.label}`,
+        );
+      }
+    }
+
+    const participationBefore = part?.state ?? null;
+    const liveParticipation =
+      part &&
+      ["PENDING_APPROVAL", "INTERESTED", "RESERVED", "WAITLISTED", "CONFIRMED"].includes(
+        part.state,
+      )
+        ? part
+        : null;
+    await client.query(
+      `UPDATE group_memberships SET status = 'REVOKED', revoked_at = $3, updated_at = $3
+        WHERE group_id = $1 AND user_id = $2`,
+      [groupId, targetUserId, locked.now],
+    );
+    if (liveParticipation) {
+      await client.query(
+        `UPDATE participations
+            SET state = 'CANCELLED', accepted_offer_version_id = NULL, accepted_at = NULL,
+                waitlisted_at = NULL, updated_at = $2
+          WHERE id = $1`,
+        [liveParticipation.id, locked.now],
+      );
+      // A cancelled live participation must never execute from a stale
+      // confirmation: invalidate it (history preserved).
+      await client.query(
+        `UPDATE confirmations SET invalidated_at = $2
+          WHERE participation_id = $1 AND invalidated_at IS NULL`,
+        [liveParticipation.id, locked.now],
+      );
+    }
+    await writeAudit(client, {
+      groupId,
+      actorId,
+      action: "membership_revoked",
+      entityType: "membership",
+      entityId: membership.id,
+      safeBefore: { status: membership.status, participationState: participationBefore },
+      safeAfter: {
+        status: "REVOKED",
+        participationState: liveParticipation ? "CANCELLED" : participationBefore,
+        reason: body.reason,
+      },
+    });
+    await writeProductEvent(client, {
+      groupId,
+      pseudonymousActor: pseudonymousActorId(actorId),
+      eventName: "membership_revoked",
+      // No stable dedupe key: the transition itself is the event, and
+      // the idempotency replay branch above returns before any side
+      // effect, so a replayed command can never emit twice.
+      dedupeKey: null,
+      safeProperties: { participationCancelled: liveParticipation !== null },
+    });
+    // The revoked member is told, not silently cut off: the deep link
+    // goes to their own reservations (own history survives revocation).
+    await createNotificationInTx(client, {
+      userId: targetUserId,
+      eventType: "MEMBERSHIP_REVOKED",
+      entityId: groupId,
+      groupId,
+      participationId: part?.id ?? null,
+      deepLink: part ? reservationDeepLink(part.id) : "/my-reservations",
+    });
+    await recordIdempotency(client, {
+      actorId,
+      command: `memberships.revoke:${groupId}:${targetUserId}`,
+      key,
+      requestHash,
+      resultCode: "200",
+      resultResourceId: membership.id,
+    });
+    const updatedPart = part
+      ? await fetchParticipationRow(client, part.id)
+      : null;
+    return membershipDtoSchema.parse({
+      groupId,
+      userId: targetUserId,
+      status: "REVOKED",
+      revokedAt: locked.now.toISOString(),
+      participationState: updatedPart?.state ?? null,
+    });
+  });
+}
+
 /* ------------------------------------------------- quantity / accept */
 
 /**
@@ -792,6 +1057,11 @@ export async function updateQuantity(
     if (!part || part.user_id !== actorId) {
       throw new ApiError("NOT_FOUND", "Participation not found");
     }
+    // B02c §5 rule 7: membership is rechecked on every protected
+    // action, inside the lock, BEFORE the idempotency replay — a
+    // replay after revocation is refused, never served from the old
+    // result.
+    await requireActiveMembership(client, groupId, actorId);
     const idem = await checkIdempotency(client, {
       actorId,
       command: `participations.quantity:${participationId}`,
@@ -960,6 +1230,9 @@ export async function acceptOffer(
     if (!part || part.user_id !== actorId) {
       throw new ApiError("NOT_FOUND", "Participation not found");
     }
+    // B02c §5 rule 7: membership recheck, inside the lock, before the
+    // idempotency replay (see updateQuantity).
+    await requireActiveMembership(client, groupId, actorId);
     const idem = await checkIdempotency(client, {
       actorId,
       command: `participations.acceptOffer:${participationId}`,

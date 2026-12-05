@@ -669,6 +669,13 @@ export async function listMyGroups(
     const limit = params.limit + 1;
     values.push(limit);
     const limitParam = `$${values.length}`;
+    // B02c §5 rule 2 + rule 8: a WITHDRAWN participation no longer
+    // lists the group (its current offer title / lifecycle /
+    // reserved units would be indefinite future-offer access); the
+    // member's own history stays reachable via listMyParticipations.
+    // A DRAFT group lists only for its owner — a participation row in
+    // a draft is inconsistent data (no join path exists while DRAFT)
+    // and must never surface the draft to a non-owner.
     const res = await client.query<{
       id: string;
       public_slug: string;
@@ -701,10 +708,10 @@ export async function listMyGroups(
                 WHERE p2.group_id = g.id AND p2.user_id = $1 LIMIT 1) AS my_state
          FROM groups g
          LEFT JOIN offer_versions o ON o.id = g.current_offer_version_id
-        WHERE (g.owner_id = $1 OR EXISTS (
+        WHERE (g.owner_id = $1 OR (g.lifecycle <> 'DRAFT' AND EXISTS (
                 SELECT 1 FROM participations p
                  WHERE p.group_id = g.id AND p.user_id = $1
-                   AND p.state NOT IN ('REJECTED', 'EXPIRED', 'ORDERED', 'NOT_SELECTED', 'CANCELLED')))
+                   AND p.state NOT IN ('REJECTED', 'EXPIRED', 'ORDERED', 'NOT_SELECTED', 'CANCELLED', 'WITHDRAWN'))))
           ${cursorClause}
         ORDER BY g.created_at DESC, g.id DESC
         LIMIT ${limitParam}`,
@@ -1232,7 +1239,11 @@ export async function redeemInvitation(
       [groupId, actorId],
     );
     const existing = existingRes.rows[0];
-    if (existing && !["WITHDRAWN", "REJECTED"].includes(existing.state)) {
+    // B02c §5: a CANCELLED participation (e.g. after a membership
+    // revocation) may re-enter through a fresh invitation — revocation
+    // is reversible by re-admission, which is why no separate
+    // membership-suspension state exists (ADR-005).
+    if (existing && !["WITHDRAWN", "REJECTED", "CANCELLED"].includes(existing.state)) {
       throw new ApiError("CONFLICT", "You already have a participation in this group");
     }
 
@@ -1240,7 +1251,8 @@ export async function redeemInvitation(
 
     let participationId: string;
     if (existing) {
-      // Re-join after WITHDRAWN / a fresh invitation after REJECTED:
+      // Re-join after WITHDRAWN / a fresh invitation after REJECTED /
+      // re-admission after a membership revocation (CANCELLED):
       // the same row is reused (UNIQUE(group_id, user_id)).
       participationId = existing.id;
       await client.query(

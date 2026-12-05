@@ -20,17 +20,24 @@ describe("error envelope", () => {
 });
 
 describe("endpoint manifest", () => {
-  it("has healthz + all 27 B01 endpoints + all 25 B02 endpoints implemented", () => {
+  it("has healthz + all 27 B01 endpoints + all 26 B02 endpoints implemented", () => {
     const implemented = ENDPOINT_MANIFEST.filter((e) => e.status === "IMPLEMENTED");
-    expect(implemented).toHaveLength(53);
+    expect(implemented).toHaveLength(54);
     expect(implemented.filter((e) => e.batch === "B01")).toHaveLength(27);
     expect(implemented.filter((e) => e.batch === "B00")).toHaveLength(1);
-    expect(implemented.filter((e) => e.batch === "B02")).toHaveLength(25);
+    expect(implemented.filter((e) => e.batch === "B02")).toHaveLength(26);
     expect(implemented.find((e) => e.method === "GET" && e.path === "/healthz")).toBeDefined();
     const b02 = ENDPOINT_MANIFEST.filter((e) => e.batch === "B02");
-    expect(b02.length).toBe(25);
+    expect(b02.length).toBe(26);
     expect(b02.every((e) => e.status === "IMPLEMENTED")).toBe(true);
     expect(ENDPOINT_MANIFEST.filter((e) => e.status === "NOT_IMPLEMENTED")).toHaveLength(0);
+    // B02c §5 (C20): the membership-revocation endpoint is the 26th
+    // B02 entry — owner-only, idempotency required.
+    expect(
+      implemented.find(
+        (e) => e.method === "POST" && e.path === "/groups/:id/members/:userId/revoke",
+      ),
+    ).toMatchObject({ actor: "O", idempotency: "required", ownerModule: "modules/participation" });
   });
 
   it("has no duplicate method+path entries", () => {

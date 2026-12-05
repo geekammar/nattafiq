@@ -57,6 +57,10 @@ import { requireVerifiedActor, type Actor } from "@/infra/auth/adapter";
 import { groupDeepLink } from "@/modules/notifications/index";
 import { notifyGroupMembersInTx } from "@/modules/notifications/service";
 import {
+  isActiveParticipationState,
+  requireActiveMembership,
+} from "@/modules/groups/access";
+import {
   assertGroupWritable,
   buildGroupDetail,
   checkRevision,
@@ -234,11 +238,27 @@ export async function getConfirmationStatus(
     const group = await fetchGroupRow(client, groupId);
     if (!group) throw new ApiError("NOT_FOUND", "Group not found");
     if (group.owner_id !== actorId) {
+      // B02c §5 rule 8: a draft's confirmation status is owner-only —
+      // a non-owner never reads it, even with a stale membership row.
+      if (group.lifecycle === "DRAFT") {
+        throw new ApiError("NOT_FOUND", "Group not found");
+      }
+      // B02c §5 rule 2: membership alone is not enough — a withdrawn
+      // / terminal member keeps APPROVED membership but no longer
+      // reads the CURRENT round's status. Their own history (their
+      // confirmation rows) is unaffected by this read gate.
       const membershipRes = await client.query<{ status: string }>(
         `SELECT status FROM group_memberships WHERE group_id = $1 AND user_id = $2`,
         [groupId, actorId],
       );
       if (membershipRes.rows[0]?.status !== "APPROVED") {
+        throw new ApiError("NOT_FOUND", "Group not found");
+      }
+      const participationRes = await client.query<{ state: string }>(
+        `SELECT state FROM participations WHERE group_id = $1 AND user_id = $2`,
+        [groupId, actorId],
+      );
+      if (!isActiveParticipationState(participationRes.rows[0]?.state ?? null)) {
         throw new ApiError("NOT_FOUND", "Group not found");
       }
     }
@@ -422,6 +442,9 @@ export async function confirmParticipation(
     if (!part || part.user_id !== actorId) {
       throw new ApiError("NOT_FOUND", "Participation not found");
     }
+    // B02c §5 rule 7: membership recheck, inside the lock, before the
+    // idempotency replay (see updateQuantity).
+    await requireActiveMembership(client, groupId, actorId);
     const idem = await checkIdempotency(client, {
       actorId,
       command: `participations.confirm:${participationId}`,

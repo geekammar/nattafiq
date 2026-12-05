@@ -24,16 +24,26 @@
  *     the group -> owner view, in ANY lifecycle (incl. DRAFT) and ANY
  *     moderation (incl. SUSPENDED — suspension blocks commercial
  *     writes but preserves historical access, Database Design §4).
- *  3. Eligible actor with membership APPROVED -> member view (owner
- *     projection minus owner extras; the page keys owner extras off
- *     `role`). A withdrawn member keeps APPROVED membership, so
- *     historical access is preserved.
+ *  3. Eligible actor with membership APPROVED AND an ACTIVE
+ *     participation (INTERESTED, RESERVED, WAITLISTED, CONFIRMED or
+ *     ORDERED), in any lifecycle EXCEPT DRAFT -> member view (owner projection minus owner extras;
+ *     the page keys owner extras off `role`). Membership alone is NOT
+ *     enough: a WITHDRAWN member keeps APPROVED membership, but their
+ *     participation is terminal, so they no longer see the CURRENT
+ *     offer or any future offer version — otherwise withdrawal would
+ *     leave indefinite access to unrelated future private offers
+ *     (B02c §5 rule 2). Their own history stays reachable through
+ *     their own-participation reads (listMyParticipations /
+ *     getMyParticipation), which are keyed on the participation row,
+ *     not on membership — revocation/withdrawal never breaks them.
  *  4. Eligible actor whose participation is PENDING_APPROVAL (or whose
  *     membership is PENDING with no participation row yet) -> pending
  *     view: ONLY id/slug/lifecycle/moderation/own status. No title, no
  *     offer, no member data, no payment instructions. A REVOKED
  *     membership or a REJECTED participation is NOT pending — it falls
- *     through to the public / not-found branches below.
+ *     through to the public / not-found branches below. DRAFT is
+ *     owner-only here too: a pending row in a draft can only come
+ *     from inconsistent data (redeem requires COLLECTING).
  *  5. PUBLIC_LINK + moderation ACTIVE + lifecycle other than DRAFT ->
  *     public view, across COLLECTING, CONFIRMING, ORDERED, FULFILLING
  *     and terminal states (COMPLETED, CLOSED_WITH_ISSUES, CANCELLED,
@@ -49,6 +59,18 @@
  * public view of a public group at most (public content is public)
  * and not-found for private groups. It never gets a member/owner/
  * pending view, and no participation is ever attached for it.
+ *
+ * MEMBERSHIP SUSPENSION (B02c §5, ADR-005): there is NO
+ * membership-level SUSPENDED state, deliberately. Revocation plus
+ * re-admission (fresh invitation / re-join) already covers every
+ * temporary-removal case, and account suspension (isActorEligible)
+ * plus group suspension (moderation) cover the temporary axes; a
+ * fourth state would be redundant and every gate would have to treat
+ * it exactly like REVOKED for current-offer access anyway. What was
+ * missing was not the enum value but (a) an authorized revoke
+ * operation with a post-execution guard, (b) the active-participation
+ * requirement above, and (c) membership rechecks on protected
+ * writes — all three are implemented here / in the services.
  *
  * PRIVACY: no DTO built here contains payment instructions, member
  * identities, or private contact. Payment instructions live only
@@ -427,6 +449,62 @@ export function isActorEligible(
   return Boolean(actor?.userId && actor.verified && !actor.suspended);
 }
 
+/**
+ * Participation states that carry CURRENT-offer access (B02c §5 rule
+ * 2). Terminal states — WITHDRAWN, REJECTED, EXPIRED, CANCELLED,
+ * NOT_SELECTED — never do: a member in one of those states keeps
+ * their own history (their participation row, confirmations, orders,
+ * payment records) but sees no current or future offer of the group.
+ * ORDERED is active: an executed member must keep access to the
+ * executed offer, payment instructions and fulfillment until the
+ * order is settled.
+ */
+export const ACTIVE_PARTICIPATION_STATES = [
+  "INTERESTED",
+  "RESERVED",
+  "WAITLISTED",
+  "CONFIRMED",
+  "ORDERED",
+] as const;
+
+export function isActiveParticipationState(state: string | null): boolean {
+  return (
+    state !== null &&
+    (ACTIVE_PARTICIPATION_STATES as readonly string[]).includes(state)
+  );
+}
+
+/**
+ * Membership recheck for protected participant writes (B02c §5 rule
+ * 7): inside the group-locked transaction, the actor's membership
+ * must be APPROVED right now — a membership revoked (or never
+ * granted) since the page loaded must not authorize a join, an
+ * acceptance, an amendment or a confirmation. Neutral NOT_FOUND, like
+ * every other membership gate: a revoked member learns nothing about
+ * the group from the failure.
+ *
+ * Deliberately NOT used for post-execution obligation/dispute
+ * actions (payment reports, receipt confirmation, issue reporting,
+ * payment-instruction reads of an ORDERED member): those are
+ * authorized by the executed ORDERED participation itself, because
+ * rule 4 requires them to survive — and the authorized revoke
+ * operation is refused once execution exists, so the two rules
+ * compose instead of conflicting.
+ */
+export async function requireActiveMembership(
+  client: PoolClient,
+  groupId: string,
+  userId: string,
+): Promise<void> {
+  const res = await client.query<{ status: string }>(
+    `SELECT status FROM group_memberships WHERE group_id = $1 AND user_id = $2`,
+    [groupId, userId],
+  );
+  if (res.rows[0]?.status !== "APPROVED") {
+    throw new ApiError("NOT_FOUND", "Group not found");
+  }
+}
+
 async function loadMyParticipation(
   actor: Actor,
   groupId: string,
@@ -483,8 +561,19 @@ export async function resolveGroupView(
     participationState = participationRes.rows[0]?.state ?? null;
   }
 
-  // (3) Approved member — any lifecycle, any moderation.
-  if (eligible && membership === "APPROVED") {
+  // (3) Approved member with an ACTIVE participation — any
+  // lifecycle EXCEPT DRAFT, any moderation. Membership alone is not
+  // enough (B02c §5 rule 2): a withdrawn / terminal member keeps
+  // APPROVED membership but no longer sees the current offer. And a
+  // DRAFT is owner-only by definition (rule 8): no join path exists
+  // while DRAFT, so an approved member in a draft can only come from
+  // inconsistent data — the read fails closed instead of surfacing it.
+  if (
+    eligible &&
+    group.lifecycle !== "DRAFT" &&
+    membership === "APPROVED" &&
+    isActiveParticipationState(participationState)
+  ) {
     const detail = await buildGroupDetail(client, group, now);
     const myParticipation = await loadMyParticipation(actor, group.id, loadParticipation);
     return {
@@ -499,8 +588,11 @@ export async function resolveGroupView(
 
   // (4) Pending applicant — minimal shape only. A revoked membership
   // or a rejected participation is NOT pending: it falls through.
+  // DRAFT is owner-only (rule 8): a pending row in a draft can only
+  // come from inconsistent data (redeem requires COLLECTING).
   if (
     eligible &&
+    group.lifecycle !== "DRAFT" &&
     membership !== "REVOKED" &&
     participationState !== "REJECTED" &&
     (participationState === "PENDING_APPROVAL" ||
@@ -536,7 +628,8 @@ export async function resolveGroupView(
   }
 
   // (6) Neutral not-found: private for a stranger, draft for a
-  // non-owner, suspended public group, revoked/rejected applicant.
+  // non-owner, suspended public group, revoked/rejected applicant,
+  // withdrawn/terminal member on a private group.
   return { kind: "not-found" };
 }
 
