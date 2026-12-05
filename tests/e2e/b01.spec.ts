@@ -222,11 +222,14 @@ test.describe("B01 public group + join", () => {
     expect(offerVersionId).toBeTruthy();
 
     // Public page: title, group price, progress, no join while signed out.
+    // B02 closure §8 (frictionless auth): the guest CTA is now a button
+    // that opens the auth sheet (intent-preserving) instead of a plain
+    // link to /sign-in — a guest still cannot join before signing in.
     await page.goto(`/g/${group.slug}`);
     await waitHydrated(page);
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(page.getByText("الدفع عند الاستلام")).toBeVisible();
-    await expect(page.getByRole("link", { name: "تسجيل الدخول" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "تسجيل الدخول للانضمام" })).toBeVisible();
 
     // Join as buyer.
     await setFixture(page, BUYER);
