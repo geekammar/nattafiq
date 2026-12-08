@@ -17,6 +17,7 @@ import {
 } from "@/modules/payment/service";
 import { getFulfillmentItemForParticipation } from "@/modules/fulfillment/service";
 import ParticipationActions from "@/components/participation-actions";
+import FreshnessSync from "@/components/freshness";
 import {
   PaymentInstructionsView,
   PaymentReportForm,
@@ -121,6 +122,12 @@ export default async function ReservationDetailPage({ params }: { params: Promis
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
+      {/* B02f round 2 — self-healing revalidation (live caveat: the
+          summary needed a manual reload after an amendment when the
+          fire-and-forget router.refresh() silently failed). This page
+          had no FreshnessSync, so a failed refresh never recovered;
+          polling + focus revalidation now cover it, same as /g/[slug]. */}
+      <FreshnessSync slug={participation.groupSlug} lifecycle={group?.lifecycle ?? null} />
       <h1 className="text-3xl">{participation.groupTitle}</h1>
       <p className="mt-2">
         <ParticipationChip state={participation.state} />

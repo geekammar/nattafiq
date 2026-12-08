@@ -176,6 +176,18 @@ async function cacheNames(page: Page): Promise<string[]> {
   return page.evaluate(() => caches.keys());
 }
 
+/** Every cached request URL across all SW caches. */
+async function cachedUrls(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const urls: string[] = [];
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const req of await cache.keys()) urls.push(req.url);
+    }
+    return urls;
+  });
+}
+
 test.describe.serial("B02 PWA — Journey E", () => {
   let publicSlug: string;
   let publicTitle: string;
@@ -366,16 +378,60 @@ test.describe.serial("B02 PWA — Journey E", () => {
     await waitForServiceWorker(page);
     expect((await cacheNames(page)).length).toBeGreaterThan(0);
 
+    // B02f round 2 — the cleaner now hard-reloads the landing page
+    // after clearing the caches (live caveat: after sign-out the URL
+    // changed to "/" but the previous page's content stayed rendered,
+    // because Clerk skips cache invalidation for sign-out on Next 15).
+    // The reload re-fetches the public shell through the SW, so the
+    // cache is NOT empty afterwards — and polling cacheNames() across
+    // the reload throws "execution context was destroyed". What
+    // matters is the security invariant: no authenticated/private
+    // content survives in any cache. The SW only ever stores approved
+    // static assets (see public/sw.js NEVER_CACHE_PREFIXES), so assert
+    // on the cached URLs after the reload settles, not on emptiness.
+    await page.evaluate(() => {
+      (window as unknown as { __b02fSignoutReloadMarker?: number }).__b02fSignoutReloadMarker = 1;
+    });
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("nattafiq:signed-out")));
-    await expect
-      .poll(async () => cacheNames(page), { timeout: 10000 })
-      .toEqual([]);
+    // The reload destroys this execution context: wait until the marker
+    // is gone (new page) instead of evaluating across the navigation.
+    await page.waitForFunction(
+      () => (window as unknown as { __b02fSignoutReloadMarker?: number }).__b02fSignoutReloadMarker === undefined,
+      { timeout: 10000 },
+    );
+    await waitHydrated(page);
     // The worker itself is NOT unregistered — the offline shell stays.
     const hasRegistration = await page.evaluate(async () => {
       const reg = await navigator.serviceWorker.getRegistration();
       return reg !== undefined;
     });
     expect(hasRegistration).toBe(true);
+    // Every cached entry must be a public static asset — never a
+    // private/authenticated URL.
+    await expect
+      .poll(async () => (await cachedUrls(page)).length, { timeout: 10000 })
+      .toBeGreaterThan(0);
+    const urls = await cachedUrls(page);
+    const privatePrefixes = [
+      "/api/",
+      "/account",
+      "/admin",
+      "/g/",
+      "/invite/",
+      "/my-groups",
+      "/my-reservations",
+      "/groups",
+      "/sign-in",
+      "/sign-up",
+      "/_next/data",
+    ];
+    for (const url of urls) {
+      const pathname = new URL(url).pathname;
+      expect(
+        privatePrefixes.some((p) => pathname === p || pathname.startsWith(p)),
+        `cached URL must not be private: ${url}`,
+      ).toBe(false);
+    }
   });
 
   test("invite deep link renders in the app (standalone mode needs a real device)", async ({ page }) => {

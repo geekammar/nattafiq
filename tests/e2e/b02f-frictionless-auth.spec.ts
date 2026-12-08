@@ -365,6 +365,134 @@ test.describe("B02f frictionless auth completion — new-tab intent, amend promp
     expect(after.myParticipation).toBeNull();
   });
 
+
+  test("round 2 — dialog open does not reset qty, and a guest reload restores qty 2", async ({
+    page,
+  }) => {
+    // Live defect (2026-12-08, real Clerk same-tab modal): the form
+    // behind the sign-in dialog IMMEDIATELY reset to qty 1 when the
+    // dialog opened. Locally there are no Clerk keys, so the dialog
+    // itself cannot remount the form — the discriminating part is the
+    // reload: any remount while the dialog/intent is pending must
+    // keep qty 2 (old code: guest branch never restored → qty 1).
+    const funnelSeen = trackFunnelEvents(page);
+    await page.goto(`/g/${slug}`, { timeout: 180_000 });
+    await waitHydrated(page);
+    await expectFunnelEvent(funnelSeen, "group_viewed");
+    await fillQuantity(page, "2");
+    await page.getByRole("button", { name: "تسجيل الدخول للانضمام" }).click();
+    await expect(page.getByRole("dialog", { name: "تسجيل الدخول" })).toBeVisible();
+    await expect(page.locator("#join-quantity")).toHaveValue("2");
+    // Remount as a guest (reload): the stored intent must prefill
+    // qty 2 again — the dialog is gone, the choice is not.
+    await page.reload({ timeout: 180_000 });
+    await waitHydrated(page);
+    await expect(page.locator("#join-quantity")).toHaveValue("2");
+  });
+
+  test("round 2 — qty 2 survives TWO remounts after sign-in, then confirms as qty 2", async ({
+    page,
+    request,
+  }) => {
+    // Live defect: one-shot consume cleared the intent on the first
+    // post-auth mount; the remount (real Clerk soft navigation +
+    // RSC re-fetch) found nothing and reset to qty 1. RETURNER holds
+    // no reservation, so the join form renders for them.
+    const funnelSeen = trackFunnelEvents(page);
+    await page.goto(`/g/${slug}`, { timeout: 180_000 });
+    await waitHydrated(page);
+    await expectFunnelEvent(funnelSeen, "group_viewed");
+    await fillQuantity(page, "2");
+    await page.getByRole("button", { name: "تسجيل الدخول للانضمام" }).click();
+    await expect(page.getByRole("dialog", { name: "تسجيل الدخول" })).toBeVisible();
+
+    await setFixture(page.context(), RETURNER);
+    await page.reload({ timeout: 180_000 });
+    await waitHydrated(page);
+    await expect(page.locator("#join-quantity")).toHaveValue("2");
+    // Second remount — the old one-shot intent is already gone here.
+    await page.reload({ timeout: 180_000 });
+    await waitHydrated(page);
+    await expect(page.locator("#join-quantity")).toHaveValue("2");
+
+    // And the quantity that survives is the one that is booked:
+    // checking consent and submitting must create a qty-2
+    // reservation, not a qty-1 one (live: the consent click reset
+    // it to 1 and booked qty 1 / 30 EGP on P2).
+    await page.getByLabel(/قرأت تفاصيل العرض/).check();
+    await expect(page.locator("#join-quantity")).toHaveValue("2");
+    await page.getByRole("button", { name: "انضم الآن" }).click();
+    await expect(page.getByText("تم تسجيل انضمامك بنجاح.")).toBeVisible();
+    await expect(page.getByText("الكمية: 2 وحدة")).toBeVisible();
+    const after = await apiGet(request, `/api/v1/groups/${groupId}`, RETURNER);
+    expect(after.myParticipation.quantity).toBe(2);
+  });
+
+  test("round 2 — amend prompt survives two remounts for an existing qty-1 reservation", async ({
+    page,
+  }) => {
+    // BUYER holds the qty-1 reservation from the first test in this
+    // file. Live: the prompt never appeared at all (intent consumed
+    // on the first post-auth mount, remount found nothing).
+    const funnelSeen = trackFunnelEvents(page);
+    await page.goto(`/g/${slug}`, { timeout: 180_000 });
+    await waitHydrated(page);
+    await expectFunnelEvent(funnelSeen, "group_viewed");
+    await fillQuantity(page, "2");
+    await page.getByRole("button", { name: "تسجيل الدخول للانضمام" }).click();
+    await expect(page.getByRole("dialog", { name: "تسجيل الدخول" })).toBeVisible();
+
+    await setFixture(page.context(), BUYER);
+    await page.reload({ timeout: 180_000 });
+    await waitHydrated(page);
+    await expect(
+      page.getByText("لديك حجز بكمية 1 — هل تريد تعديله إلى 2؟"),
+    ).toBeVisible({ timeout: 120_000 });
+    // Second remount — the old one-shot intent is already gone here.
+    await page.reload({ timeout: 180_000 });
+    await waitHydrated(page);
+    await expect(
+      page.getByText("لديك حجز بكمية 1 — هل تريد تعديله إلى 2؟"),
+    ).toBeVisible({ timeout: 120_000 });
+  });
+
+  test("round 2 — amend input: Backspace then type 2 sticks (no revert to 1)", async ({
+    page,
+    request,
+  }) => {
+    // Live caveat: typing "2" into the reservation-page quantity
+    // field reverted to 1 (the old `Number("") || 1` coercion snapped
+    // the empty mid-edit value back to 1). Keyboard typing — not
+    // fill() — is what exercises the empty-intermediate path.
+    // BUYER holds the qty-1 reservation from the first test.
+    const before = await apiGet(request, `/api/v1/groups/${groupId}`, BUYER);
+    const participationId = before.myParticipation.id as string;
+    expect(before.myParticipation.quantity).toBe(1);
+
+    await setFixture(page.context(), BUYER);
+    await page.goto(`/my-reservations/${participationId}`, { timeout: 180_000 });
+    await waitHydrated(page);
+    const input = page.locator("#res-quantity");
+    await expect(input).toHaveValue("1");
+    await input.click();
+    await input.press("Backspace");
+    await input.pressSequentially("2");
+    await expect(input).toHaveValue("2");
+
+    // The amended quantity is what gets saved — and the page shows
+    // it without a manual reload (server-confirmed display +
+    // self-healing revalidation, not only the fire-and-forget
+    // router.refresh()).
+    await page.getByLabel(/أوافق على الكمية المعدَّلة/).check();
+    await page.getByRole("button", { name: "حفظ الكمية" }).click();
+    const amendForm = page.locator('form[aria-label="تغيير الكمية"]');
+    await expect(amendForm.locator("dd").first()).toContainText("2 وحدة", { timeout: 60_000 });
+    const summary = page.locator('section[aria-labelledby="res-summary"]');
+    await expect(summary.locator("dd").first()).toContainText("2 وحدة", { timeout: 120_000 });
+    const after = await apiGet(request, `/api/v1/groups/${groupId}`, BUYER);
+    expect(after.myParticipation.quantity).toBe(2);
+  });
+
   test("exhausted capacity: restored qty 2, clear message, no reservation", async ({
     page,
     request,

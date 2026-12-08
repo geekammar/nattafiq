@@ -15,6 +15,7 @@ import {
   normalizeJoinQuantity,
   parseJoinIntent,
   parseJoinIntentLenient,
+  peekJoinIntent,
   saveJoinIntent,
   saveJoinIntentToAll,
   type IntentStorage,
@@ -259,5 +260,67 @@ describe("consumeJoinIntent — one-shot restore, never clear on mismatch", () =
     expect(hasExpiredJoinIntentForGroup("group-1", NOW, stores)).toBe(false);
     saveJoinIntent(stores.session, { ...INTENT, savedAt: NOW - JOIN_INTENT_TTL_MS - 1 });
     expect(hasExpiredJoinIntentForGroup("group-1", NOW, stores)).toBe(true);
+  });
+});
+
+describe("peekJoinIntent — non-destructive restore (B02f round 2)", () => {
+  function twoStores(): IntentStores {
+    return { session: memoryStorage(), local: memoryStorage() };
+  }
+
+  it("restores a matching intent WITHOUT clearing it, so any number of remounts re-derive the same quantity", () => {
+    const stores = twoStores();
+    saveJoinIntentToAll(INTENT, stores);
+    // The live defect: one-shot consume cleared the intent on the
+    // first post-auth mount, and the remount found nothing (qty 1).
+    // Peeking must return the same intent on every call.
+    expect(peekJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({
+      outcome: "restored",
+      intent: INTENT,
+    });
+    expect(peekJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({
+      outcome: "restored",
+      intent: INTENT,
+    });
+    expect(peekJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({
+      outcome: "restored",
+      intent: INTENT,
+    });
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(INTENT);
+    // Only an explicit clear (fulfilment / dismiss) removes it.
+    clearJoinIntentFromAll(stores);
+    expect(peekJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({ outcome: "none" });
+  });
+
+  it("a same-group / changed-offer intent surfaces stale and is kept", () => {
+    const stores = twoStores();
+    saveJoinIntentToAll(INTENT, stores);
+    expect(peekJoinIntent("group-1", "offer-2", NOW, stores)).toEqual({
+      outcome: "offer-changed",
+      intent: INTENT,
+    });
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(INTENT);
+  });
+
+  it("an intent for another group is left alone", () => {
+    const stores = twoStores();
+    saveJoinIntentToAll(INTENT, stores);
+    expect(peekJoinIntent("group-2", "offer-1", NOW, stores)).toEqual({ outcome: "other-group" });
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(INTENT);
+  });
+
+  it("an expired intent for this group surfaces stale and is NOT cleared by the peek itself", () => {
+    const stores = twoStores();
+    const expiredLocal = { ...INTENT, savedAt: NOW - JOIN_INTENT_LOCAL_TTL_MS - 1 };
+    saveJoinIntent(stores.local, expiredLocal, JOIN_INTENT_LOCAL_KEY);
+    expect(peekJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({
+      outcome: "expired",
+      intent: expiredLocal,
+    });
+    // The expired entry stays until TTL cleanup runs (callers clear
+    // it on expiry via clearExpiredJoinIntents, as consume did).
+    expect(hasStoredJoinIntent(stores.local, JOIN_INTENT_LOCAL_KEY)).toBe(true);
+    clearExpiredJoinIntents(NOW, stores);
+    expect(peekJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({ outcome: "none" });
   });
 });

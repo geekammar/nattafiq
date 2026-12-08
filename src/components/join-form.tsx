@@ -34,10 +34,14 @@
  * offer surfaces as STALE_OFFER). A stored intent that no longer
  * matches this group / offer version (or expired while the guest was
  * signing in) is surfaced as a visible notice — never silently reset
- * to quantity 1 — and is NOT cleared on mismatch (only on a
- * successful restore or TTL expiry). An intent naming another group
- * is surfaced the same way (never silently reset) but likewise
- * left in place for that group.
+ * to quantity 1 — and is NOT cleared on mismatch (only on fulfilment
+ * — a successful join or an explicit amend dismiss — or TTL expiry).
+ * B02f round 2: the intent is PEEKED, never one-shot consumed, and
+ * every quantity change is persisted immediately, so remounts after
+ * real Clerk auth (in-modal sign-in → soft navigation → RSC
+ * re-fetch) can no longer reset the quantity to 1 or swallow the
+ * amend prompt. An intent naming another group is surfaced the same
+ * way (never silently reset) but likewise left in place for that group.
  *
  * Existing reservation: when a signed-in user who already holds an
  * active reservation returns with a pending intent for a DIFFERENT
@@ -69,8 +73,10 @@ import { notifyGroupChanged } from "./freshness";
 import { formatMoneyMinor } from "./format";
 import { computeTotal, minorToString } from "@/shared/money";
 import {
-  consumeJoinIntent,
+  clearExpiredJoinIntents,
+  clearJoinIntentFromAll,
   normalizeJoinQuantity,
+  peekJoinIntent,
   saveJoinIntentToAll,
 } from "@/lib/join-intent";
 import { recordFunnelEvent } from "@/lib/funnel";
@@ -79,14 +85,24 @@ import { joinResponseSchema } from "@/shared/contracts";
 
 type JoinResponse = z.infer<typeof joinResponseSchema>;
 
+/**
+ * Quantity input (B02f round 2 — live-acceptance caveat: the amend
+ * form's typed value reverted to 1, and the same latent pattern lived
+ * here). The draft is a STRING: typing is allowed to pass through an
+ * empty field (Backspace / select-all-then-type / mobile keyboards
+ * that emit a deletion before the insert) without the old
+ * `Number("") || 1` coercion snapping the value back to 1 mid-edit.
+ * The numeric quantity is derived from the draft (clamped 1..1000,
+ * empty/invalid → 1) and is only ever committed on blur or submit.
+ */
 function QuantityField({
-  quantity,
-  setQuantity,
+  draft,
+  onDraftChange,
   minUnits,
   maxUnits,
 }: {
-  quantity: number;
-  setQuantity: (qty: number) => void;
+  draft: string;
+  onDraftChange: (draft: string) => void;
   minUnits: number;
   maxUnits: number | null;
 }) {
@@ -101,8 +117,12 @@ function QuantityField({
         type="number"
         min={1}
         max={1000}
-        value={quantity}
-        onChange={(e) => setQuantity(Math.min(1000, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
+        value={draft}
+        onChange={(e) => onDraftChange(e.target.value)}
+        onBlur={(e) => {
+          const n = Math.trunc(Number(e.target.value) || 1);
+          onDraftChange(String(Math.min(1000, Math.max(1, n))));
+        }}
         required
       />
       <p className="mt-1 text-sm text-muted">
@@ -253,7 +273,29 @@ export default function JoinForm({
    *  the join form. */
   existingReservation?: { id: string; quantity: number } | null;
 }) {
-  const [quantity, setQuantity] = useState(1);
+  // Quantity as a string draft (see QuantityField): the numeric
+  // quantity is derived (clamped 1..1000, empty/invalid → 1).
+  // B02f round 2 — durable quantity (live-acceptance defect,
+  // 2026-12-08): the quantity is NO LONGER plain useState(1) that a
+  // remount resets. Every user change is persisted to the intent
+  // stores immediately (see changeQuantityDraft), and the restore
+  // effect below PEEKS the stored intent on EVERY mount — so any
+  // remount (dialog open, Clerk in-modal sign-in, soft navigation
+  // to the same URL, RSC re-fetch with a changed tree) re-applies
+  // the same quantity instead of 1. The intent is cleared only when
+  // it is fulfilled (successful join), explicitly dismissed (amend
+  // prompt), or overwritten by a newer choice.
+  //
+  // Deliberately NOT initialised from storage: the initial state
+  // must be "1" on both server and client, or the SSR HTML and the
+  // hydrated value would mismatch (the very hydration defect fixed
+  // on this page in round 1). The restore effect applies the stored
+  // quantity immediately after mount instead.
+  const [quantityDraft, setQuantityDraft] = useState<string>("1");
+  const quantity = Math.min(
+    1000,
+    Math.max(1, Math.trunc(Number(quantityDraft) || 1)),
+  );
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [waitlistIfFull, setWaitlistIfFull] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -277,27 +319,29 @@ export default function JoinForm({
   // version. The intent is read from sessionStorage first, then the
   // short-lived localStorage fallback — the fallback is what restores
   // the quantity when auth completed in a NEW tab or popup, where the
-  // session store is empty. consumeJoinIntent owns the lifecycle: a
-  // restored intent is cleared (one-shot) from both stores; a
-  // changed-offer / expired / foreign-group intent surfaces a stale
-  // notice and is NOT cleared on mismatch (only on a successful
-  // restore or TTL expiry), so it stays available for its own group.
-  // A restored quantity that differs from the viewer's existing
-  // reservation raises the amend prompt instead of silently leaving
-  // the old reservation as the outcome — the reservation itself never
-  // changes here. A changed offer discards the intent (the server
-  // also revalidates at submit, so a stale intent can never silently
-  // book against changed terms) — and the discard is SURFACED as a
-  // notice, not silent. A consumed intent also completes the auth
-  // funnel (auth_completed).
+  // session store is empty.
+  //
+  // B02f round 2 — PEEK, never consume: the previous one-shot
+  // `consumeJoinIntent` cleared the intent on the first post-auth
+  // mount, and the very next remount (real Clerk sign-in remounts
+  // this form: in-modal sign-in → soft navigation → RSC re-fetch
+  // with the reservation card inserted above the form) found nothing
+  // and reset the quantity to 1 — and the amend prompt never
+  // appeared, because its intent was already gone. The fixture e2e
+  // never caught it (fixture auth is one full page load = one mount).
+  // `peekJoinIntent` re-derives the same quantity / prompt on EVERY
+  // mount, so remounts are harmless. It runs for guests too, so the
+  // form behind the sign-in dialog keeps the chosen quantity even if
+  // opening the dialog remounts it. The auth-completed funnel event
+  // still fires only once per mount for signed-in users.
   useEffect(() => {
-    if (!signedIn) return;
-    const result = consumeJoinIntent(groupId, offerVersionId);
+    const result = peekJoinIntent(groupId, offerVersionId);
     if (result.outcome === "restored") {
       const restored = normalizeJoinQuantity(result.intent.quantity);
       if (restored !== null) {
-        setQuantity(restored);
+        setQuantityDraft(String(restored));
         if (
+          signedIn &&
           existingReservation &&
           restored !== existingReservation.quantity
         ) {
@@ -308,7 +352,7 @@ export default function JoinForm({
           });
         }
       }
-      if (!authCompletedFired.current) {
+      if (signedIn && !authCompletedFired.current) {
         authCompletedFired.current = true;
         recordFunnelEvent(groupId, "auth_completed");
       }
@@ -320,12 +364,20 @@ export default function JoinForm({
       // A stored intent that did not restore for this group/offer —
       // changed offer, expired while signing in, or saved for another
       // group — is surfaced, never silently reset to 1. The intent
-      // itself is NOT cleared (consumeJoinIntent only clears on a
-      // successful restore or TTL expiry).
+      // itself is NOT cleared (only a successful join fulfilment,
+      // an explicit dismiss, or TTL expiry clears it) — except an
+      // expired entry, which TTL cleanup removes now that its stale
+      // notice has been shown once, so it does not nag on every
+      // later visit.
+      if (result.outcome === "expired") clearExpiredJoinIntents();
       setStaleIntent(true);
     }
     // "none": nothing stored at all.
-  }, [signedIn, groupId, offerVersionId, existingReservation]);
+    // Deps are primitives on purpose: the parent passes a fresh
+    // `existingReservation` object on every RSC re-fetch, and an
+    // object-identity dep would re-run this effect (and re-apply the
+    // stored quantity over a newer user choice) on every refresh.
+  }, [signedIn, groupId, offerVersionId, existingReservation?.id, existingReservation?.quantity]);
 
   // Exact fee-inclusive preview via the authoritative shared
   // calculator — the same function the server uses for the booking
@@ -353,16 +405,19 @@ export default function JoinForm({
     }
   }
 
-  /** Guest entry to auth: save the intent, record the funnel's join
-   * intent + auth-start steps, then open the lightweight auth sheet
-   * (bottom sheet / dialog) instead of navigating away immediately.
-   * The sheet always carries the same reliable redirect fallback —
-   * the full /sign-in page with redirect_url back to THIS group —
-   * so a guest who prefers (or needs) the full page loses nothing.
-   * The intent save runs synchronously before the sheet opens, to
-   * sessionStorage AND the short-lived localStorage fallback — the
-   * fallback is what survives when auth completes in a new tab or
-   * popup, where the session store is empty. */
+  /** Every quantity change (guest or signed-in) is persisted to the
+   *  intent stores immediately, so a remount between the change and
+   *  the submit — e.g. between checking the consent box and clicking
+   *  "انضم الآن" — restores the same quantity instead of 1. The
+   *  stored intent is only a prefill: the reservation still needs
+   *  explicit confirmation and server revalidation. */
+  function changeQuantityDraft(draft: string) {
+    setQuantityDraft(draft);
+    const n = Math.trunc(Number(draft) || 0);
+    if (n >= 1 && n <= 1000) {
+      saveJoinIntentToAll({ groupId, offerVersionId, quantity: n, savedAt: Date.now() });
+    }
+  }
   function saveIntent() {
     saveJoinIntentToAll({ groupId, offerVersionId, quantity, savedAt: Date.now() });
   }
@@ -389,6 +444,9 @@ export default function JoinForm({
         },
       });
       setDone(data);
+      // The intent is fulfilled: the reservation exists, so the
+      // stored quantity must not prefill a later visit.
+      clearJoinIntentFromAll();
       // Contextual install moment (PWA, B02 workstream C): a successful
       // join is a relevant place to offer installation. The prompt
       // component decides whether anything shows (Android prompt / iOS
@@ -426,7 +484,7 @@ export default function JoinForm({
     return (
       <div className="card" aria-label="الانضمام إلى المجموعة">
         <h2 className="text-xl">انضم إلى المجموعة</h2>
-        <QuantityField quantity={quantity} setQuantity={setQuantity} minUnits={minUnits} maxUnits={maxUnits} />
+        <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} minUnits={minUnits} maxUnits={maxUnits} />
         <TotalPreview
           pricingKind={pricingKind}
           unitPriceMinor={unitPriceMinor}
@@ -483,7 +541,12 @@ export default function JoinForm({
         currentQuantity={amendPrompt.currentQuantity}
         intendedQuantity={amendPrompt.intendedQuantity}
         reservationId={amendPrompt.reservationId}
-        onDismiss={() => setAmendDismissed(true)}
+        onDismiss={() => {
+          // Explicit choice to keep the old quantity: the intent is
+          // fulfilled by the decision, so it must not prompt again.
+          clearJoinIntentFromAll();
+          setAmendDismissed(true);
+        }}
       />
     );
   }
@@ -496,7 +559,7 @@ export default function JoinForm({
           تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
         </p>
       ) : null}
-      <QuantityField quantity={quantity} setQuantity={setQuantity} minUnits={minUnits} maxUnits={maxUnits} />
+      <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} minUnits={minUnits} maxUnits={maxUnits} />
       <TotalPreview
         pricingKind={pricingKind}
         unitPriceMinor={unitPriceMinor}

@@ -16,22 +16,26 @@
  * is hidden for a viewer who already holds an active reservation
  * (canJoin excludes them). The public branch renders the same card
  * through JoinForm instead (see AmendPromptCard below) — the two paths
- * never render together for one viewer, so the intent is consumed by
+ * never render together for one viewer, so the intent is read by
  * exactly one of them.
  *
- * The prompt reads the join intent with consumeJoinIntent: a restored
- * intent whose quantity differs from the reservation shows the prompt;
- * a same-quantity restore is consumed silently (nothing to amend); an
- * offer-changed / expired / foreign-group intent for this page shows
- * the stale notice (and is NOT cleared on mismatch — only on
- * successful restore or TTL expiry). No reservation is ever created
- * or changed here.
+ * The prompt PEEKS at the join intent (B02f round 2): it never
+ * consumes it. The previous one-shot consume cleared the intent on
+ * the first post-auth mount, and the very next remount (real Clerk
+ * sign-in re-renders the page) found nothing — so the prompt never
+ * appeared live, although the fixture e2e (one full page load) passed.
+ * Peeking re-derives the prompt on every mount. The intent is cleared
+ * only when the user dismisses the prompt (explicit choice to keep
+ * the old quantity) or when the amendment itself succeeds (the
+ * reservation quantity then equals the intended one, so the prompt
+ * condition no longer holds). No reservation is ever created or
+ * changed here.
  */
 "use client";
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { consumeJoinIntent, normalizeJoinQuantity } from "@/lib/join-intent";
+import { clearExpiredJoinIntents, clearJoinIntentFromAll, peekJoinIntent, normalizeJoinQuantity } from "@/lib/join-intent";
 import { recordFunnelEvent } from "@/lib/funnel";
 
 export function AmendPromptCard({
@@ -80,11 +84,13 @@ export default function AmendPrompt({
   const [dismissed, setDismissed] = useState(false);
   const authCompletedFired = useRef(false);
 
-  // One-shot intent read: the prompt (or the stale notice) is client
-  // state derived after hydration, exactly like JoinForm's restore —
-  // the server-rendered reservation card below is untouched.
+  // Peek (never consume): the prompt is re-derived from the stored
+  // intent on every mount, so a remount after real Clerk auth cannot
+  // swallow it the way the one-shot consume did live. Dismissing is
+  // the explicit choice to keep the old quantity — only then is the
+  // intent cleared, so it does not prompt again.
   useEffect(() => {
-    const result = consumeJoinIntent(groupId, offerVersionId);
+    const result = peekJoinIntent(groupId, offerVersionId);
     if (result.outcome === "restored") {
       if (!authCompletedFired.current) {
         authCompletedFired.current = true;
@@ -99,6 +105,7 @@ export default function AmendPrompt({
       result.outcome === "expired" ||
       result.outcome === "other-group"
     ) {
+      if (result.outcome === "expired") clearExpiredJoinIntents();
       setStaleIntent(true);
     }
     // "none": nothing stored at all.
@@ -111,7 +118,10 @@ export default function AmendPrompt({
         currentQuantity={reservationQuantity}
         intendedQuantity={intendedQuantity}
         reservationId={reservationId}
-        onDismiss={() => setDismissed(true)}
+        onDismiss={() => {
+          clearJoinIntentFromAll();
+          setDismissed(true);
+        }}
       />
     );
   }

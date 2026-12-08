@@ -366,13 +366,29 @@ export function InvitationCreator({
         <p className="mt-1 text-sm">
           انسخ الرابط الآن وأرسله للمدعو. لن تتمكن من رؤية الرمز مرة أخرى بعد مغادرة هذه الصفحة.
         </p>
-        {/* select-all: one click selects the WHOLE url even where it
-            wraps mid-token, so a manual selection cannot silently
-            drop a character at the wrap point. The copy button below
-            stays the primary path — it copies the exact URL. */}
-        <p className="mt-2 text-sm break-all select-all" dir="ltr">
+        {/* The URL is a REAL link (B02f round 2 — live-acceptance
+            defect): the invitation URL used to be plain text, so in a
+            browser where paste is blocked the copied link could not
+            be transferred to the participant's context at all and
+            Journey B was unverifiable. Clicking the link (or the
+            explicit "open in new tab" action below) opens
+            /invite/[token] with no paste and no visual token reading.
+            The copy button stays the primary path — it copies the
+            exact URL. The link shows the same one-time URL the
+            organizer already sees; nothing new is exposed (organizer
+            only, token shown once by design, never logged). */}
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-2 block break-all text-sm text-primary underline select-all"
+          dir="ltr"
+        >
           {url}
-        </p>
+        </a>
+        <a href={url} target="_blank" rel="noopener noreferrer" className="btn-secondary mt-3 w-full">
+          فتح رابط الدعوة في تبويب جديد
+        </a>
         <button type="button" className="btn-primary mt-3" onClick={copy}>
           {copied ? "تم نسخ رابط الدعوة" : "نسخ رابط الدعوة"}
         </button>

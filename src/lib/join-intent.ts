@@ -340,6 +340,69 @@ export type ConsumedJoinIntent =
   | { outcome: "none" };
 
 /**
+ * Non-destructive read of the stored intent for this group + offer
+ * version (B02f round 2 — live-acceptance defect, 2026-12-08).
+ *
+ * Why peek instead of consume: `consumeJoinIntent` is one-shot — it
+ * clears the intent on the first successful restore. After a real
+ * Clerk sign-in the group page re-renders more than once (in-modal
+ * sign-in → soft navigation to the same URL → RSC re-fetch with a
+ * changed tree: the reservation card appears above the join form and
+ * the signed-in branch replaces the guest branch, which remounts the
+ * form). The first post-auth mount consumed the intent; the remount
+ * found nothing and silently reset the quantity to 1 — and the amend
+ * prompt never appeared, because the intent it needed was already
+ * gone. The fixture-based e2e never caught this: fixture auth is a
+ * single full page load (one mount), while real Clerk auth remounts.
+ *
+ * `peekJoinIntent` returns the same outcomes but NEVER clears: the
+ * caller re-derives quantity / amend prompt / stale notice from the
+ * stored intent on every mount, so any number of remounts restores
+ * the same quantity. The intent is cleared only when it is fulfilled
+ * (successful join submit), explicitly dismissed (amend prompt), or
+ * overwritten by a newer quantity choice — see `clearJoinIntentFromAll`
+ * callers. A mismatched/expired intent is still never cleared here
+ * (only on TTL expiry, via `clearExpiredJoinIntents`).
+ */
+export function peekJoinIntent(
+  groupId: string,
+  offerVersionId: string,
+  now: number = Date.now(),
+  stores?: IntentStores,
+): ConsumedJoinIntent {
+  const resolved = resolveStores(stores);
+  const intent = loadJoinIntentFromAny(now, resolved);
+  if (intent) {
+    if (intent.groupId === groupId && intent.offerVersionId === offerVersionId) {
+      return { outcome: "restored", intent };
+    }
+    if (intent.groupId === groupId) {
+      return { outcome: "offer-changed", intent };
+    }
+    return { outcome: "other-group" };
+  }
+  if (hasExpiredJoinIntentForGroup(groupId, now, resolved)) {
+    const readRaw = (storage: IntentStorage | null, key: string): string | null => {
+      if (!storage) return null;
+      try {
+        return storage.getItem(key);
+      } catch {
+        return null;
+      }
+    };
+    const candidates = [
+      parseJoinIntentLenient(readRaw(resolved.session, JOIN_INTENT_KEY)),
+      parseJoinIntentLenient(readRaw(resolved.local, JOIN_INTENT_LOCAL_KEY)),
+    ];
+    const expired = candidates.find((c) => c !== null && c.groupId === groupId) ?? null;
+    if (expired) {
+      return { outcome: "expired", intent: expired };
+    }
+  }
+  return { outcome: "none" };
+}
+
+/**
  * Single owner of the "don't clear on mismatch" rule. Consume the stored
  * intent for this group + offer version:
  *  - "restored": it still names this group and this offer — the quantity

@@ -54,7 +54,21 @@ export default function ParticipationActions({
   confirmationRound?: { id: string; offerVersionId: string; deadline: string } | null;
   isExternalTransfer?: boolean;
 }) {
-  const [quantity, setQuantity] = useState(participation.quantity);
+  // Quantity draft as a STRING (B02f round 2 — live-acceptance caveat:
+  // typing "2" reverted to 1). The old numeric state coerced every
+  // empty intermediate value (`Number("") || 1` → 1), so any edit path
+  // that empties the field first (Backspace, select-all-then-type,
+  // mobile keyboards) snapped the value back to 1 mid-edit. The draft
+  // may be "" while typing; the numeric quantity is derived (clamped
+  // 1..1000, empty/invalid → 1) and committed on blur/submit.
+  const [quantityDraft, setQuantityDraft] = useState(String(participation.quantity));
+  const quantity = Math.min(1000, Math.max(1, Math.trunc(Number(quantityDraft) || 1)));
+  // Server-confirmed quantity after a successful amendment: shown in
+  // "الكمية الحالية" immediately, instead of depending solely on the
+  // fire-and-forget router.refresh() (live caveat: the summary needed
+  // a manual reload when that refresh silently failed).
+  const [confirmedQuantity, setConfirmedQuantity] = useState<number | null>(null);
+  const displayedQuantity = confirmedQuantity ?? participation.quantity;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
@@ -88,19 +102,24 @@ export default function ParticipationActions({
         ).toString()
       : null;
 
-  async function run(id: string, fn: () => Promise<void>) {
+  async function run<T>(id: string, fn: () => Promise<T>): Promise<T | undefined> {
     setError(null);
     setBusy(id);
     try {
-      await fn();
+      const result = await fn();
       // Re-fetch the server components (summary, acceptance banner,
       // status chip) from the server. The server value always wins;
       // this component is not remounted, so the quantity input keeps
-      // its value. Then tell other tabs to revalidate too.
+      // its value. Then tell other tabs to revalidate too. The
+      // returned value lets callers apply the server-confirmed
+      // result immediately instead of depending solely on this
+      // fire-and-forget refresh (B02f round 2).
       router.refresh();
       notifyGroupChanged(groupSlug);
+      return result;
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "تعذّر تنفيذ الإجراء. حاول مجددًا.");
+      return undefined;
     } finally {
       setBusy(null);
     }
@@ -217,7 +236,7 @@ export default function ParticipationActions({
               return;
             }
             void run("quantity", () =>
-              apiFetch(`/api/v1/participations/${participation.id}/quantity`, {
+              apiFetch<Participation>(`/api/v1/participations/${participation.id}/quantity`, {
                 method: "PATCH",
                 body: {
                   quantity,
@@ -225,7 +244,16 @@ export default function ParticipationActions({
                   amendmentConsent: true,
                 },
               }),
-            ).then(() => setAmendmentConsent(false));
+            ).then((updated) => {
+              setAmendmentConsent(false);
+              // Server-confirmed result: show it immediately (and
+              // keep the input on the confirmed value) instead of
+              // waiting on the refresh.
+              if (updated) {
+                setConfirmedQuantity(updated.quantity);
+                setQuantityDraft(String(updated.quantity));
+              }
+            });
           }}
         >
           <h2 className="text-lg">تغيير الكمية</h2>
@@ -236,7 +264,7 @@ export default function ParticipationActions({
           <dl className="mt-3 space-y-2 text-sm">
             <div className="flex justify-between gap-4">
               <dt className="text-muted">الكمية الحالية</dt>
-              <dd className="font-bold">{participation.quantity} وحدة</dd>
+              <dd className="font-bold">{displayedQuantity} وحدة</dd>
             </div>
             {currentPricingKind === "FINAL" && currentUnitPriceMinor !== null ? (
               <div className="flex justify-between gap-4">
@@ -258,12 +286,16 @@ export default function ParticipationActions({
               type="number"
               min={1}
               max={1000}
-              value={quantity}
+              value={quantityDraft}
               onChange={(e) => {
-                setQuantity(Math.max(1, Number(e.target.value) || 1));
+                setQuantityDraft(e.target.value);
                 // The consent was for the previous quantity/total —
                 // a new quantity needs a fresh explicit consent.
                 setAmendmentConsent(false);
+              }}
+              onBlur={(e) => {
+                const n = Math.trunc(Number(e.target.value) || 1);
+                setQuantityDraft(String(Math.min(1000, Math.max(1, n))));
               }}
               required
             />

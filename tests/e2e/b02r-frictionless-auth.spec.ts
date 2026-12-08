@@ -300,14 +300,11 @@ test.describe("B02r frictionless auth — guest quantity + intent", () => {
     // reservation on this group.
     await setFixture(page, BUYER2);
     // Wait for the first page to finish hydrating BEFORE injecting
-    // the foreign intent: the JoinForm effect is one-shot and clears
-    // whatever it finds in storage. If hydration is still pending
-    // (this page has a hydration mismatch that forces a slow client
-    // re-render), the effect can run during the reload navigation —
-    // after the evaluate set the intent — and consume it before the
-    // reloaded page ever sees it. The group_viewed beacon fires in
-    // the same post-hydration effects pass, so seeing it proves the
-    // JoinForm effect has already run and the coast is clear.
+    // the foreign intent: the JoinForm effect reads the stored intent
+    // on mount (peek — non-destructive since B02f round 2). The
+    // group_viewed beacon fires in the same post-hydration effects
+    // pass, so seeing it proves the JoinForm effect has already run
+    // and the coast is clear.
     const funnelSeen = trackFunnelEvents(page);
     await page.goto(`/g/${slug}`, { timeout: 180_000 });
     await waitHydrated(page);

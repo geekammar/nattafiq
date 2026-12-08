@@ -31,7 +31,21 @@ export function dispatchSignedOutEvent(): void {
 export default function PwaSignOutCleaner() {
   useEffect(() => {
     const onSignedOut = () => {
-      void clearPwaCachesOnSignOut();
+      void clearPwaCachesOnSignOut().finally(() => {
+        // B02f round 2 — live caveat: after sign-out the URL changed
+        // to "/" but the previous page's content stayed rendered
+        // (Clerk skips cache invalidation for sign-out on Next 15
+        // and its internal router.refresh() can race/lose to the
+        // cached RSC tree). A full reload of the (static) landing
+        // page is cheap and unambiguous, and guarantees the
+        // signed-out landing actually renders instead of stale
+        // authenticated content.
+        if (window.location.pathname !== "/") {
+          window.location.assign("/");
+        } else {
+          window.location.reload();
+        }
+      });
     };
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
     return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);

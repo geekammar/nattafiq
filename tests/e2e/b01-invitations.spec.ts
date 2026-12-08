@@ -287,12 +287,28 @@ test.describe.serial("B01 invitations — repair", () => {
       timeout: 60000,
     });
 
-    // The displayed URL is the complete absolute invite URL. (The
+    // The displayed URL is the complete absolute invite URL, rendered
+    // as a REAL link (B02f round 2: plain text could not be opened
+    // where paste is blocked, so Journey B was unverifiable). (The
     // dashboard also renders ShareButtons for the public group link,
     // so scope to the invitation card.)
     const inviteCard = page.locator(".card", { hasText: "تم إنشاء الدعوة — الرابط يظهر مرة واحدة فقط." });
-    const urlText = await inviteCard.locator("p[dir='ltr']").textContent();
+    const urlText = await inviteCard.locator("a[dir='ltr']").first().textContent();
     expect(urlText).toMatch(/^http:\/\/localhost:\d+\/invite\/[A-Za-z0-9_-]{43}$/);
+
+    // Clicking "open in new tab" opens the invite page with no paste
+    // and no visual token reading (B02f round 2 regression). Loading
+    // the page costs no redeem attempt (redeem is a POST on submit).
+    const [invitePage] = await Promise.all([
+      page.context().waitForEvent("page"),
+      inviteCard.getByRole("link", { name: "فتح رابط الدعوة في تبويب جديد" }).click(),
+    ]);
+    await invitePage.waitForLoadState("domcontentloaded");
+    await expect(invitePage.getByRole("heading", { name: "دعوة خاصة" })).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(invitePage).toHaveURL(new RegExp(`/invite/[A-Za-z0-9_-]{43}$`));
+    await invitePage.close();
 
     await page.getByRole("button", { name: "نسخ رابط الدعوة" }).click();
     await expect(page.getByRole("button", { name: "تم نسخ رابط الدعوة" })).toBeVisible();
