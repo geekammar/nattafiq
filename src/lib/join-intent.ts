@@ -261,10 +261,26 @@ export function saveJoinIntentToAll(intent: JoinIntent, stores?: IntentStores): 
   return sessionSaved || localSaved;
 }
 
-/** Load the newest valid intent from either store (session first). */
+/**
+ * Load the newest valid intent from either store (B02f round 3 —
+ * live-acceptance defect, 2026-12-08: the old session-first read
+ * shadowed a NEWER intent in the other store — a stale session
+ * entry for another group (or an older quantity for this group)
+ * silently won over the fresh local entry, and the guest branch
+ * never even rendered the stale notice, so the quantity reset to
+ * 1 with no explanation. Each store is still validated under its
+ * own TTL first (session 24h / local 30m); among the surviving
+ * entries the NEWEST `savedAt` wins, session winning ties, so the
+ * user's most recent choice is what restores — never an older one.
+ */
 export function loadJoinIntentFromAny(now: number = Date.now(), stores?: IntentStores): JoinIntent | null {
   const { session, local } = resolveStores(stores);
-  return loadJoinIntent(session, now) ?? loadJoinIntent(local, now, JOIN_INTENT_LOCAL_TTL_MS, JOIN_INTENT_LOCAL_KEY);
+  const fromSession = loadJoinIntent(session, now);
+  const fromLocal = loadJoinIntent(local, now, JOIN_INTENT_LOCAL_TTL_MS, JOIN_INTENT_LOCAL_KEY);
+  if (fromSession && fromLocal) {
+    return fromSession.savedAt >= fromLocal.savedAt ? fromSession : fromLocal;
+  }
+  return fromSession ?? fromLocal;
 }
 
 /** Clear the intent from both stores (successful restore). */

@@ -133,6 +133,32 @@ function QuantityField({
   );
 }
 
+/**
+ * Read the quantity the user actually typed, straight from the DOM
+ * (B02f round 3 — live-acceptance defect, 2026-12-08).
+ *
+ * The quantity input is a controlled input, so React state is
+ * normally the truth — EXCEPT when the guest types while the JS
+ * bundle is still loading (slow staging load): those keystrokes
+ * change the DOM only, React never sees them, and state stays "1"
+ * while the input shows "2". The first re-render (dialog open, a
+ * consent click, anything) then snaps the input back to state "1",
+ * and openAuth() saved intent qty 1 — so the post-sign-in restore,
+ * the reservation and the amend prompt all faithfully used the
+ * WRONG quantity. Any action that consumes the quantity must
+ * reconcile the live DOM value first; the mount effect below does
+ * the same once hydration has run. Returns null for a missing,
+ * empty or unusable field (callers fall back to React state).
+ */
+function readLiveQuantity(): number | null {
+  if (typeof document === "undefined") return null;
+  const el = document.querySelector("#join-quantity");
+  if (!(el instanceof HTMLInputElement)) return null;
+  const n = Math.trunc(Number(el.value));
+  if (!Number.isFinite(n) || n < 1 || n > 1000) return null;
+  return n;
+}
+
 function TotalPreview({
   pricingKind,
   unitPriceMinor,
@@ -335,6 +361,19 @@ export default function JoinForm({
   // opening the dialog remounts it. The auth-completed funnel event
   // still fires only once per mount for signed-in users.
   useEffect(() => {
+    // B02f round 3 — pre-hydration desync reconciliation: a guest
+    // who typed while the JS bundle was still loading left a DOM
+    // value React never saw (state "1", input "2"). Adopt the live
+    // DOM value FIRST and persist it, so the peek below (and the
+    // amend prompt it derives) reads the user's freshest choice,
+    // not a stale stored one. On an ordinary mount the DOM already
+    // equals React state, so this is a no-op; it never runs on a
+    // quantity change (the effect deps exclude it on purpose).
+    const liveQty = readLiveQuantity();
+    if (liveQty !== null && liveQty !== quantity) {
+      setQuantityDraft(String(liveQty));
+      saveJoinIntentToAll({ groupId, offerVersionId, quantity: liveQty, savedAt: Date.now() });
+    }
     const result = peekJoinIntent(groupId, offerVersionId);
     if (result.outcome === "restored") {
       const restored = normalizeJoinQuantity(result.intent.quantity);
@@ -418,12 +457,14 @@ export default function JoinForm({
       saveJoinIntentToAll({ groupId, offerVersionId, quantity: n, savedAt: Date.now() });
     }
   }
-  function saveIntent() {
-    saveJoinIntentToAll({ groupId, offerVersionId, quantity, savedAt: Date.now() });
-  }
-
   function openAuth() {
-    saveIntent();
+    // B02f round 3 — reconcile the live DOM value before trusting
+    // React state (see readLiveQuantity): a desynced input would
+    // otherwise save intent qty 1 here and the whole return journey
+    // would faithfully restore the wrong quantity.
+    const effective = readLiveQuantity() ?? quantity;
+    if (effective !== quantity) setQuantityDraft(String(effective));
+    saveJoinIntentToAll({ groupId, offerVersionId, quantity: effective, savedAt: Date.now() });
     recordFunnelEvent(groupId, "join_intent");
     recordFunnelEvent(groupId, "auth_started");
     setAuthOpen(true);
@@ -431,13 +472,18 @@ export default function JoinForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    // B02f round 3 — same live-read as openAuth: the quantity that
+    // is booked must be the one the user sees in the input, even if
+    // React state never captured their keystrokes.
+    const effective = readLiveQuantity() ?? quantity;
+    if (effective !== quantity) setQuantityDraft(String(effective));
     setError(null);
     setBusy(true);
     try {
       const data = await apiFetch<JoinResponse>(`/api/v1/groups/${groupId}/join`, {
         method: "POST",
         body: {
-          quantity,
+          quantity: effective,
           offerVersionId,
           acceptedTerms: true,
           waitlistIfFull,
@@ -495,6 +541,11 @@ export default function JoinForm({
           extraPerParticipantMinor={extraPerParticipantMinor}
         />
         <TermsSummary deliveryTerms={deliveryTerms} cancellationTerms={cancellationTerms} />
+        {staleIntent ? (
+          <p className="mt-3 rounded-md bg-warning-soft px-3 py-2 text-sm font-bold" role="status">
+            تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
+          </p>
+        ) : null}
         <p className="mt-3 text-sm text-muted">
           تحتاج إلى حساب موثّق قبل تأكيد الحجز — ولن يُحفظ أي حجز قبل أن تراجع التفاصيل وتؤكدها بنفسك بعد
           تسجيل الدخول.

@@ -28,7 +28,7 @@ function redeemErrorMessage(err: unknown): string {
         // Invalid, expired, or revoked — deliberately one message.
         return "الدعوة غير صالحة أو منتهية.";
       case "VALIDATION":
-        return "رابط الدعوة غير مكتمل أو غير صحيح. تأكد من نسخ الرابط كاملًا من رسالة الدعوة، ثم حاول مجددًا.";
+        return MALFORMED_TOKEN_MESSAGE;
       case "RATE_LIMITED":
         return "محاولات كثيرة في وقت قصير — انتظر قليلًا ثم حاول مجددًا.";
       default:
@@ -38,11 +38,25 @@ function redeemErrorMessage(err: unknown): string {
   return "تعذّر استخدام الدعوة. حاول مجددًا.";
 }
 
+/** The server's redeem schema requires exactly 43 base64url chars
+ *  (src/shared/contracts.ts). A token that fails that shape can be
+ *  recognised without any server call — and without leaking whether
+ *  any token ever existed — so a truncated/copied-incompletely link
+ *  says so the moment the page loads (B02f round 3: live acceptance
+ *  loaded /invite/abc123 without submitting and saw neither
+ *  message, which read as a regression; the message only ever came
+ *  from the submit error state). The submit path keeps returning
+ *  the same message, so both checks agree. */
+const INVITE_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const MALFORMED_TOKEN_MESSAGE =
+  "رابط الدعوة غير مكتمل أو غير صحيح. تأكد من نسخ الرابط كاملًا من رسالة الدعوة، ثم حاول مجددًا.";
+
 export default function InviteRedeem({ token }: { token: string }) {
   const [quantity, setQuantity] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const tokenMalformed = !INVITE_TOKEN_RE.test(token);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -97,7 +111,11 @@ export default function InviteRedeem({ token }: { token: string }) {
           required
         />
       </div>
-      {error ? (
+      {tokenMalformed ? (
+        <p className="mt-3 text-sm font-bold text-danger" role="alert">
+          {MALFORMED_TOKEN_MESSAGE}
+        </p>
+      ) : error ? (
         <p className="mt-3 text-sm font-bold text-danger" role="alert">
           {error}
         </p>

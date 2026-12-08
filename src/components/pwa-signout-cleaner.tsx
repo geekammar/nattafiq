@@ -17,7 +17,7 @@
 "use client";
 
 import { useAuth } from "@clerk/nextjs";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { clearPwaCachesOnSignOut } from "@/lib/pwa-logout";
 
 export const SIGNED_OUT_EVENT = "nattafiq:signed-out";
@@ -32,19 +32,25 @@ export default function PwaSignOutCleaner() {
   useEffect(() => {
     const onSignedOut = () => {
       void clearPwaCachesOnSignOut().finally(() => {
-        // B02f round 2 — live caveat: after sign-out the URL changed
-        // to "/" but the previous page's content stayed rendered
-        // (Clerk skips cache invalidation for sign-out on Next 15
-        // and its internal router.refresh() can race/lose to the
-        // cached RSC tree). A full reload of the (static) landing
-        // page is cheap and unambiguous, and guarantees the
-        // signed-out landing actually renders instead of stale
-        // authenticated content.
-        if (window.location.pathname !== "/") {
-          window.location.assign("/");
-        } else {
-          window.location.reload();
-        }
+        // B02f round 3 — race hardening (live caveat, intermittent):
+        // after sign-out the URL changed to "/" but the previous
+        // page's content stayed rendered. Clerk's own soft
+        // navigation can still be settling when this fires, so
+        // navigating immediately can lose to it (or land while the
+        // old RSC tree is still the rendered one). Wait one beat
+        // for Clerk's navigation to settle, then force a real
+        // document load — assign("/") from anywhere else, reload()
+        // when already there — and schedule it only once, so a
+        // double-dispatched event cannot queue two reloads.
+        if (signOutReloadScheduled) return;
+        signOutReloadScheduled = true;
+        window.setTimeout(() => {
+          if (window.location.pathname !== "/") {
+            window.location.assign("/");
+          } else {
+            window.location.reload();
+          }
+        }, 300);
       });
     };
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
@@ -54,15 +60,29 @@ export default function PwaSignOutCleaner() {
   return null;
 }
 
+/**
+ * Module-level, not a ref (B02f round 3): the watcher must survive
+ * a remount of the layout tree during the auth transition — a ref
+ * dies with its component instance, and a remount between
+ * "signed in" and "signed out" would lose the transition and never
+ * dispatch the event (one candidate cause of the intermittent
+ * stale-content-after-sign-out seen live). Module state lives for
+ * the page lifetime and resets on a full load, which is exactly
+ * the boundary where a transition can no longer be observed.
+ * The same flag doubles as the once-only guard for the cleaner's
+ * delayed reload above.
+ */
+let lastKnownSignedIn: boolean | undefined;
+let signOutReloadScheduled = false;
+
 export function PwaSignOutWatcher() {
   const { isSignedIn } = useAuth();
-  const wasSignedIn = useRef<boolean | undefined>(undefined);
 
   useEffect(() => {
-    if (wasSignedIn.current === true && isSignedIn === false) {
+    if (lastKnownSignedIn === true && isSignedIn === false) {
       dispatchSignedOutEvent();
     }
-    wasSignedIn.current = isSignedIn;
+    lastKnownSignedIn = isSignedIn;
   }, [isSignedIn]);
 
   return null;

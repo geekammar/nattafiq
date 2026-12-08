@@ -187,6 +187,32 @@ describe("localStorage fallback (new-tab / popup auth)", () => {
     expect(hasStoredJoinIntent(stores.session)).toBe(false);
     expect(hasStoredJoinIntent(stores.local, JOIN_INTENT_LOCAL_KEY)).toBe(false);
   });
+
+  it("newest wins across stores (B02f round 3): a stale session entry must not shadow a fresh local one", () => {
+    const stores = twoStores();
+    // Session holds another group's older qty-1 intent; local holds
+    // this group's newer qty-2 intent — the fresh one must win.
+    const OTHER = { groupId: "group-2", offerVersionId: "offer-9", quantity: 1, savedAt: NOW - 60_000 };
+    const FRESH = { ...INTENT, quantity: 2, savedAt: NOW };
+    saveJoinIntent(stores.session, OTHER, JOIN_INTENT_KEY);
+    saveJoinIntent(stores.local, FRESH, JOIN_INTENT_LOCAL_KEY);
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(FRESH);
+    // Same group, older session qty-1 vs newer local qty-2.
+    const OLD = { ...INTENT, quantity: 1, savedAt: NOW - 120_000 };
+    saveJoinIntent(stores.session, OLD, JOIN_INTENT_KEY);
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(FRESH);
+    // Reverse: newer session wins over older local; ties go to session.
+    const NEWER = { ...INTENT, quantity: 3, savedAt: NOW + 1000 };
+    saveJoinIntent(stores.session, NEWER, JOIN_INTENT_KEY);
+    expect(loadJoinIntentFromAny(NOW + 1000, stores)).toEqual(NEWER);
+    const TIE_LOCAL = { ...INTENT, quantity: 9, savedAt: NEWER.savedAt };
+    saveJoinIntent(stores.local, TIE_LOCAL, JOIN_INTENT_LOCAL_KEY);
+    expect(loadJoinIntentFromAny(NOW + 1000, stores)).toEqual(NEWER);
+    // An expired local entry never wins, however new it claims to be.
+    const EXPIRED_LOCAL = { ...INTENT, quantity: 2, savedAt: NOW - JOIN_INTENT_LOCAL_TTL_MS - 1 };
+    saveJoinIntent(stores.local, EXPIRED_LOCAL, JOIN_INTENT_LOCAL_KEY);
+    expect(loadJoinIntentFromAny(NOW + 1000, stores)).toEqual(NEWER);
+  });
 });
 
 describe("consumeJoinIntent — one-shot restore, never clear on mismatch", () => {
