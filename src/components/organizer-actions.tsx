@@ -366,12 +366,20 @@ export function InvitationCreator({
         <p className="mt-1 text-sm">
           انسخ الرابط الآن وأرسله للمدعو. لن تتمكن من رؤية الرمز مرة أخرى بعد مغادرة هذه الصفحة.
         </p>
-        <p className="mt-2 text-sm break-all" dir="ltr">
+        {/* select-all: one click selects the WHOLE url even where it
+            wraps mid-token, so a manual selection cannot silently
+            drop a character at the wrap point. The copy button below
+            stays the primary path — it copies the exact URL. */}
+        <p className="mt-2 text-sm break-all select-all" dir="ltr">
           {url}
         </p>
         <button type="button" className="btn-primary mt-3" onClick={copy}>
           {copied ? "تم نسخ رابط الدعوة" : "نسخ رابط الدعوة"}
         </button>
+        <p className="mt-2 text-sm text-muted">
+          استخدم زر النسخ وأرسل الرابط كما هو — كتابة الرابط يدويًا أو نسخه جزئيًا قد تُسقط حرفًا
+          فيُرفض عند الاستخدام.
+        </p>
         {copyError ? (
           <p className="mt-2 text-sm font-bold text-danger" role="alert">
             {copyError}

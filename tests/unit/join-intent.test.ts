@@ -1,14 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
   JOIN_INTENT_KEY,
+  JOIN_INTENT_LOCAL_KEY,
+  JOIN_INTENT_LOCAL_TTL_MS,
   JOIN_INTENT_TTL_MS,
+  clearExpiredJoinIntents,
   clearJoinIntent,
+  clearJoinIntentFromAll,
+  consumeJoinIntent,
+  hasExpiredJoinIntentForGroup,
   hasStoredJoinIntent,
   loadJoinIntent,
+  loadJoinIntentFromAny,
   normalizeJoinQuantity,
   parseJoinIntent,
+  parseJoinIntentLenient,
   saveJoinIntent,
+  saveJoinIntentToAll,
   type IntentStorage,
+  type IntentStores,
   type JoinIntent,
 } from "@/lib/join-intent";
 
@@ -135,5 +145,119 @@ describe("hasStoredJoinIntent", () => {
       },
     };
     expect(hasStoredJoinIntent(throwing)).toBe(false);
+  });
+});
+
+describe("localStorage fallback (new-tab / popup auth)", () => {
+  function twoStores(): IntentStores & { session: IntentStorage & { store: Map<string, string> }; local: IntentStorage & { store: Map<string, string> } } {
+    return { session: memoryStorage(), local: memoryStorage() };
+  }
+
+  it("the local entry uses its own 30-minute TTL", () => {
+    expect(parseJoinIntent(JSON.stringify(INTENT), NOW, JOIN_INTENT_LOCAL_TTL_MS)).toEqual(INTENT);
+    const old = { ...INTENT, savedAt: NOW - JOIN_INTENT_LOCAL_TTL_MS - 1 };
+    expect(parseJoinIntent(JSON.stringify(old), NOW, JOIN_INTENT_LOCAL_TTL_MS)).toBeNull();
+    // The same age is still fresh under the 24h session TTL.
+    expect(parseJoinIntent(JSON.stringify(old), NOW, JOIN_INTENT_TTL_MS)).toEqual(old);
+  });
+
+  it("parseJoinIntentLenient validates shape but ignores the TTL", () => {
+    const old = { ...INTENT, savedAt: NOW - JOIN_INTENT_TTL_MS - 1 };
+    expect(parseJoinIntentLenient(JSON.stringify(old))).toEqual(old);
+    expect(parseJoinIntentLenient("{not json")).toBeNull();
+    expect(parseJoinIntentLenient(JSON.stringify({ ...INTENT, quantity: 0 }))).toBeNull();
+  });
+
+  it("save/load round-trips through both stores; session wins on load", () => {
+    const stores = twoStores();
+    expect(saveJoinIntentToAll(INTENT, stores)).toBe(true);
+    expect(stores.session.store.get(JOIN_INTENT_KEY)).toBe(JSON.stringify(INTENT));
+    expect(stores.local.store.get(JOIN_INTENT_LOCAL_KEY)).toBe(JSON.stringify(INTENT));
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(INTENT);
+    // Session empty (new tab): the local fallback still restores it.
+    clearJoinIntent(stores.session);
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(INTENT);
+    // Expired locally (31 min old): the fallback is gone too.
+    const stale = { ...INTENT, savedAt: NOW - JOIN_INTENT_LOCAL_TTL_MS - 1 };
+    saveJoinIntent(stores.local, stale, JOIN_INTENT_LOCAL_KEY);
+    expect(loadJoinIntentFromAny(NOW, stores)).toBeNull();
+    clearJoinIntentFromAll(stores);
+    expect(loadJoinIntentFromAny(NOW, stores)).toBeNull();
+    expect(hasStoredJoinIntent(stores.session)).toBe(false);
+    expect(hasStoredJoinIntent(stores.local, JOIN_INTENT_LOCAL_KEY)).toBe(false);
+  });
+});
+
+describe("consumeJoinIntent — one-shot restore, never clear on mismatch", () => {
+  function twoStores(): IntentStores {
+    return { session: memoryStorage(), local: memoryStorage() };
+  }
+
+  it("restores a matching intent and clears BOTH stores", () => {
+    const stores = twoStores();
+    saveJoinIntentToAll(INTENT, stores);
+    expect(consumeJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({
+      outcome: "restored",
+      intent: INTENT,
+    });
+    expect(loadJoinIntentFromAny(NOW, stores)).toBeNull();
+    // Second consume: nothing left to restore.
+    expect(consumeJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({ outcome: "none" });
+  });
+
+  it("restores from the local fallback alone when the session store is empty (new tab)", () => {
+    const stores = twoStores();
+    saveJoinIntent(stores.local, INTENT, JOIN_INTENT_LOCAL_KEY);
+    expect(consumeJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({
+      outcome: "restored",
+      intent: INTENT,
+    });
+    expect(loadJoinIntentFromAny(NOW, stores)).toBeNull();
+  });
+
+  it("a same-group / changed-offer intent surfaces stale AND IS KEPT (not cleared on mismatch)", () => {
+    const stores = twoStores();
+    saveJoinIntentToAll(INTENT, stores);
+    expect(consumeJoinIntent("group-1", "offer-2", NOW, stores)).toEqual({
+      outcome: "offer-changed",
+      intent: INTENT,
+    });
+    // Still stored after the mismatch — a second load still sees it.
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(INTENT);
+    expect(consumeJoinIntent("group-1", "offer-2", NOW, stores).outcome).toBe("offer-changed");
+  });
+
+  it("an intent for another group is left alone (not cleared)", () => {
+    const stores = twoStores();
+    saveJoinIntentToAll(INTENT, stores);
+    expect(consumeJoinIntent("group-2", "offer-1", NOW, stores)).toEqual({ outcome: "other-group" });
+    expect(loadJoinIntentFromAny(NOW, stores)).toEqual(INTENT);
+  });
+
+  it("an expired intent for this group surfaces stale and IS cleared (TTL expiry)", () => {
+    const stores = twoStores();
+    const expiredLocal = { ...INTENT, savedAt: NOW - JOIN_INTENT_LOCAL_TTL_MS - 1 };
+    saveJoinIntent(stores.local, expiredLocal, JOIN_INTENT_LOCAL_KEY);
+    expect(consumeJoinIntent("group-1", "offer-1", NOW, stores)).toEqual({
+      outcome: "expired",
+      intent: expiredLocal,
+    });
+    expect(loadJoinIntentFromAny(NOW, stores)).toBeNull();
+    expect(hasStoredJoinIntent(stores.local, JOIN_INTENT_LOCAL_KEY)).toBe(false);
+  });
+
+  it("hasExpiredJoinIntentForGroup distinguishes this group, other groups, and stores", () => {
+    const stores = twoStores();
+    expect(hasExpiredJoinIntentForGroup("group-1", NOW, stores)).toBe(false);
+    saveJoinIntent(stores.local, { ...INTENT, savedAt: NOW - JOIN_INTENT_LOCAL_TTL_MS - 1 }, JOIN_INTENT_LOCAL_KEY);
+    expect(hasExpiredJoinIntentForGroup("group-1", NOW, stores)).toBe(true);
+    expect(hasExpiredJoinIntentForGroup("group-2", NOW, stores)).toBe(false);
+    clearExpiredJoinIntents(NOW, stores);
+    expect(hasExpiredJoinIntentForGroup("group-1", NOW, stores)).toBe(false);
+    // A fresh local intent is not expired; a 25h-old session intent is.
+    saveJoinIntentToAll(INTENT, stores);
+    expect(hasExpiredJoinIntentForGroup("group-1", NOW, stores)).toBe(false);
+    saveJoinIntent(stores.session, { ...INTENT, savedAt: NOW - JOIN_INTENT_TTL_MS - 1 });
+    expect(hasExpiredJoinIntentForGroup("group-1", NOW, stores)).toBe(true);
   });
 });

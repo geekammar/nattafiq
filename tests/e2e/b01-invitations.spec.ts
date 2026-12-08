@@ -14,6 +14,11 @@
  *    WITHOUT a manual reload (Defect 3 regression), and revoking
  *    from the list flips that row to revoked in place;
  *  - malformed tokens get the "copy the full link" message;
+ *  - a token truncated to 40 chars (the Journey B failure mode)
+ *    gets the same "copy the full link" message, not NOT_FOUND;
+ *  - the exact value the copy button puts on the clipboard redeems
+ *    for an independent account (multi-use is covered at the
+ *    service level in tests/integration/b01-invitations.test.ts);
  *  - unknown, expired and revoked tokens all show the same neutral
  *    Arabic message and reveal NO group data.
  *
@@ -27,16 +32,21 @@
  * Invitation redeem attempts are 10/10min per IP (invite:ip) across
  * the whole suite: b01.spec.ts uses 1 per project run (valid redeem
  * only — its old invalid-token test was removed as redundant in the
- * B01 repair, its coverage lives here now), this file uses 3 per
- * project run (unknown, expired, revoked; the malformed case fails
- * schema validation BEFORE the limiter), b01-refresh.spec.ts uses 1
- * per project run (approval test). Combined on one database: 10 per
- * full run — exactly at the limit. CI therefore splits e2e into two
- * jobs on separate disposable databases (see
- * .github/workflows/ci.yml: e2e-a runs b01.spec.ts + this file +
- * smoke.spec.ts = 8 attempts, e2e-b runs b01-refresh.spec.ts = 2).
- * Do not add more redeem attempts to any file without re-checking
- * these budgets first. Repeated local runs on the same database
+ * B01 repair, its coverage lives here now), this file uses 4 per
+ * project run (unknown, expired, revoked, plus the clipboard-value
+ * redeem in the copy-button test; the malformed and truncated cases
+ * fail schema validation BEFORE the limiter, so they cost 0),
+ * b01-refresh.spec.ts uses 1 per project run (approval test).
+ * Combined on one database: 10 per full run — exactly at the limit.
+ * CI therefore splits e2e into two jobs on separate disposable
+ * databases (see .github/workflows/ci.yml: e2e-a runs b01.spec.ts +
+ * this file + smoke.spec.ts = 10 attempts, e2e-b runs
+ * b01-refresh.spec.ts = 2). The limiter window is a rolling 10
+ * minutes and the attempts are spread over a job that takes much
+ * longer, so 10 total is sustainable — but there is ZERO margin:
+ * do not add more redeem attempts to any file in e2e-a without
+ * re-checking these budgets first, and a retried redeem test can
+ * still trip the limiter. Repeated local runs on the same database
  * will hit the budgets and need a database reset.
  */
 import { randomBytes } from "node:crypto";
@@ -259,6 +269,7 @@ test.describe.serial("B01 invitations — repair", () => {
 
   test("copy button copies the exact complete invite URL, and revoke works from the dashboard", async ({
     page,
+    request,
   }) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.context().setExtraHTTPHeaders({ "x-dev-fixture": ADMIN });
@@ -288,6 +299,20 @@ test.describe.serial("B01 invitations — repair", () => {
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
     expect(clipboard).toBe(urlText);
 
+    // Journey B regression: the clipboard value itself must redeem.
+    // Extract the token from the pasted URL (exactly what a redeemer
+    // pastes) and redeem it as an independent account. Costs one
+    // invite:ip attempt — see the budget note at the top of this file.
+    // The page stays on the dashboard, so the one-time card (and its
+    // revoke control below) stays mounted.
+    const copiedToken = new URL(clipboard).pathname.split("/").pop()!;
+    expect(copiedToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const redeemed = await apiPost(request, "/api/v1/invitations/redeem", BUYER, {
+      token: copiedToken,
+      quantity: 1,
+    });
+    expect(redeemed.state).toBe("PENDING_APPROVAL");
+
     // The dashboard revoke control for the just-created invitation.
     await page.getByRole("button", { name: "إلغاء هذه الدعوة" }).click();
     await expect(page.getByText("تم إلغاء الدعوة — الرابط لم يعد صالحًا.")).toBeVisible();
@@ -300,6 +325,27 @@ test.describe.serial("B01 invitations — repair", () => {
   test("malformed token tells the user to copy the full link", async ({ page }) => {
     await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
     await page.goto("/invite/abc", { waitUntil: "domcontentloaded" });
+    await waitForHydration(page);
+    await expect(page.getByRole("heading", { name: "دعوة خاصة" })).toBeVisible();
+    await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
+    await expect(
+      page.getByText("رابط الدعوة غير مكتمل أو غير صحيح. تأكد من نسخ الرابط كاملًا من رسالة الدعوة، ثم حاول مجددًا."),
+    ).toBeVisible({ timeout: 15000 });
+    // Nothing about any group leaks onto the page.
+    await expect(page.getByText(groupTitle)).toHaveCount(0);
+  });
+
+  test("truncated 40-char token tells the user to copy the full link", async ({ page, request }) => {
+    // Journey B regression: a token truncated to 32–42 chars used to
+    // pass validation and return the neutral NOT_FOUND, hiding the
+    // real cause. It must now fail the schema (VALIDATION) and show
+    // the "copy the full link" message. Costs no invite:ip attempt:
+    // the schema fails before the limiter (see the budget note above).
+    const invitation = await createInvitation(request);
+    const truncated = invitation.token.slice(0, 40);
+    expect(truncated).toHaveLength(40);
+    await page.context().setExtraHTTPHeaders({ "x-dev-fixture": BUYER });
+    await page.goto(`/invite/${truncated}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
     await expect(page.getByRole("heading", { name: "دعوة خاصة" })).toBeVisible();
     await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();

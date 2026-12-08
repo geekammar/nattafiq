@@ -178,10 +178,20 @@ export const createInvitationSchema = z
   .object({ expiresAt: isoDateSchema.optional() })
   .strict();
 
-/** Invitation tokens are 32 random bytes, base64url (43 chars). */
+/**
+ * Invitation tokens are 32 random bytes, base64url (43 chars). The
+ * schema requires EXACTLY that shape — 43 chars, base64url alphabet
+ * only — so a token copied incompletely (truncated to 32–42 chars,
+ * which the old min(32) rule let through) or mistyped fails the
+ * schema with a distinct VALIDATION error ("copy the full link")
+ * instead of collapsing into the neutral NOT_FOUND the hash lookup
+ * returns for well-formed but unknown tokens. A well-formed 43-char
+ * token is still decided by the hash lookup alone, so the server
+ * never reveals whether such a token exists, expired, or was revoked.
+ */
 export const redeemInvitationSchema = z
   .object({
-    token: z.string().min(32).max(128),
+    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
     quantity: z.number().int().positive().max(1000),
     contactPrivate: plainText(500).optional(),
   })
@@ -641,6 +651,13 @@ export const publicGroupDtoSchema = z
     paymentPolicy: z.string(),
     fulfillmentPolicy: z.string(),
     supplierAcceptanceSource: z.string().optional(),
+    /** Commercial terms of the current offer, verbatim from the
+     *  organizer — public-safe (they are part of the offer every
+     *  guest must see before joining). Guests see them in the join
+     *  card BEFORE login; the signed-in form confirms against the
+     *  same text. Null when the organizer set none — never invented. */
+    deliveryTerms: z.string().nullable(),
+    cancellationTerms: z.string().nullable(),
   })
   .strict();
 

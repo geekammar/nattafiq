@@ -8,9 +8,10 @@
  * expired / revoked into one neutral NOT_FOUND (the server must not
  * leak whether a token ever existed), so the UI cannot — and must not
  * — distinguish those three cases. It CAN distinguish a malformed
- * token: a token that fails the redeem schema (under 32 chars, e.g.
- * a link copied incompletely) comes back as VALIDATION, and gets its
- * own message telling the user to copy the full link.
+ * token: a token that fails the redeem schema (anything but exactly
+ * 43 base64url chars, e.g. a link copied incompletely) comes back as
+ * VALIDATION, and gets its own message telling the user to copy the
+ * full link.
  */
 "use client";
 

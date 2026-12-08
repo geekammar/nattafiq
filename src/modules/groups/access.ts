@@ -412,6 +412,11 @@ export async function buildPublicGroupDto(
     ...(offer.supplier_acceptance_source
       ? { supplierAcceptanceSource: offer.supplier_acceptance_source }
       : {}),
+    // Commercial terms are part of the public offer: guests must see
+    // them before login (frictionless auth), exactly as the
+    // authorized view already does.
+    deliveryTerms: offer.delivery_terms,
+    cancellationTerms: offer.cancellation_terms,
   });
 }
 

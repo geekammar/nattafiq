@@ -41,6 +41,7 @@ import {
 } from "@/modules/groups/access";
 import { getMyParticipationForGroup } from "@/modules/participation/service";
 import { getPageActor } from "@/components/actor";
+import AmendPrompt from "@/components/amend-prompt";
 import JoinForm from "@/components/join-form";
 import FunnelBeacon from "@/components/funnel-beacon";
 import FreshnessSync from "@/components/freshness";
@@ -242,6 +243,18 @@ function PublicGroupArticle({ group }: { group: PublicGroupViewDto }) {
             <dd>{group.supplierAcceptanceSource}</dd>
           </div>
         ) : null}
+        {group.deliveryTerms ? (
+          <div className="flex justify-between gap-4">
+            <dt className="text-muted">شروط التسليم</dt>
+            <dd>{group.deliveryTerms}</dd>
+          </div>
+        ) : null}
+        {group.cancellationTerms ? (
+          <div className="flex justify-between gap-4">
+            <dt className="text-muted">شروط الإلغاء</dt>
+            <dd>{group.cancellationTerms}</dd>
+          </div>
+        ) : null}
       </dl>
       {group.supplierAcceptanceSource ? (
         <p className="mt-2 text-sm text-muted">
@@ -440,6 +453,11 @@ export default async function PublicGroupPage({ params }: { params: Promise<{ sl
                 minUnits={group.minUnits}
                 maxUnits={group.maxUnits}
                 signedIn={signedIn}
+                deliveryTerms={group.deliveryTerms}
+                cancellationTerms={group.cancellationTerms}
+                existingReservation={
+                  hasActiveReservation && mine ? { id: mine.id, quantity: mine.quantity } : null
+                }
               />
             ) : (
               <div className="card" role="status">
@@ -475,6 +493,18 @@ export default async function PublicGroupPage({ params }: { params: Promise<{ sl
         {hasActiveReservation && mine ? (
           <MyReservationCard participation={mine} currentOfferVersionId={group.currentOfferVersionId} />
         ) : null}
+        {/* Existing reservation + a pending join intent for a different
+          quantity: ask explicitly whether to amend (the join form is
+          hidden for this viewer, so the prompt lives here). Renders
+          nothing when no such intent exists. */}
+        {hasActiveReservation && mine && group.lifecycle === "COLLECTING" && group.currentOfferVersionId ? (
+          <AmendPrompt
+            groupId={group.id}
+            offerVersionId={group.currentOfferVersionId}
+            reservationId={mine.id}
+            reservationQuantity={mine.quantity}
+          />
+        ) : null}
         {isOwner ? (
           <Link href={`/my-groups/${group.id}`} className="btn-secondary w-full">
             لوحة المنظم
@@ -497,6 +527,8 @@ export default async function PublicGroupPage({ params }: { params: Promise<{ sl
               minUnits={group.minUnits}
               maxUnits={group.maxUnits}
               signedIn={signedIn}
+              deliveryTerms={group.currentOffer.deliveryTerms}
+              cancellationTerms={group.currentOffer.cancellationTerms}
             />
           ) : (
             <div className="card" role="status">
