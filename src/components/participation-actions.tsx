@@ -23,7 +23,10 @@ import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { notifyGroupChanged } from "./freshness";
 import { formatDate, formatMoneyMinor } from "./format";
-import { useLiveQuantityReconciler } from "./use-live-quantity-reconciler";
+import {
+  readLiveQuantityValue,
+  useLiveQuantityReconciler,
+} from "./use-live-quantity-reconciler";
 import type { z } from "zod";
 import { participationDtoSchema } from "@/shared/contracts";
 
@@ -152,6 +155,30 @@ export default function ParticipationActions({
     setAmendmentConsent(false);
   });
 
+  /**
+   * B02f round 5 — click-time capture (proven live defect, 2026-12-09,
+   * staging 9682c821): a DOM-only quantity with state still "1" is
+   * snapped back to 1 by the FIRST re-render — and the amendment
+   * consent checkbox click IS a re-render (its setState re-renders
+   * the controlled input from state "1" before the save reads it;
+   * the submit itself reads React state, so it would amend to the
+   * OLD quantity). The 500ms reconciler cannot help inside that
+   * window. The consent checkbox therefore captures the live DOM
+   * quantity in its onChange before setting its own state, the save
+   * button captures it on pointerdown (before blur / the click's
+   * re-render), and the submit reads the live DOM value as well —
+   * so a typed quantity survives the click itself. The consent given
+   * here is for the adopted quantity (it is set right after the
+   * capture in the same handler), so the capture deliberately does
+   * NOT void it the way the reconciler's adopt does.
+   */
+  function captureLiveQuantity() {
+    const liveQty = readLiveQuantityValue("res-quantity");
+    if (liveQty !== null && liveQty !== quantity) {
+      setQuantityDraft(String(liveQty));
+    }
+  }
+
   return (
     <div className="space-y-4">
       {participation.state === "CONFIRMED" ? (
@@ -249,11 +276,15 @@ export default function ParticipationActions({
               setError("وافق على الكمية المعدَّلة والإجمالي الجديد أولًا.");
               return;
             }
+            // Round 5: book the quantity the user sees in the field,
+            // even if React state never captured their keystrokes
+            // (same live-DOM read the join submit already does).
+            const effectiveQuantity = readLiveQuantityValue("res-quantity") ?? quantity;
             void run("quantity", () =>
               apiFetch<Participation>(`/api/v1/participations/${participation.id}/quantity`, {
                 method: "PATCH",
                 body: {
-                  quantity,
+                  quantity: effectiveQuantity,
                   offerVersionId: currentOfferVersionId,
                   amendmentConsent: true,
                 },
@@ -322,7 +353,14 @@ export default function ParticipationActions({
               type="checkbox"
               className="mt-1 h-5 w-5 shrink-0 accent-primary"
               checked={amendmentConsent}
-              onChange={(e) => setAmendmentConsent(e.target.checked)}
+              onChange={(e) => {
+                // Round 5: adopt the live DOM quantity BEFORE the
+                // consent setState re-renders — otherwise the
+                // re-render snaps a DOM-only quantity back to
+                // state 1 before the save reads it.
+                captureLiveQuantity();
+                setAmendmentConsent(e.target.checked);
+              }}
               required
             />
             <span>
@@ -335,6 +373,7 @@ export default function ParticipationActions({
             type="submit"
             className="btn-primary mt-3 w-full"
             disabled={busy !== null || !amendmentConsent}
+            onPointerDown={captureLiveQuantity}
           >
             {busy === "quantity" ? "جارٍ الحفظ…" : "حفظ الكمية"}
           </button>

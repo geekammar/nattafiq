@@ -34,6 +34,26 @@ import { useEffect, useRef } from "react";
  * DOM and state agree (the normal typing path), and it ignores an
  * empty or out-of-range field (mid-edit / clamped on blur as before).
  */
+/**
+ * Read the quantity the user can currently see in the field, straight
+ * from the DOM — null when the field is missing, empty or unusable.
+ * Shared by the reconciler below and by the click-time captures in
+ * JoinForm / ParticipationActions (B02f round 5): a controlled input
+ * trusts React state, but a value written straight to the DOM leaves
+ * state "1" while the field shows "2", and the next re-render snaps
+ * the field back to state before the action reads it. The action
+ * handlers must therefore read (and adopt) this live value BEFORE
+ * any re-render the click itself causes.
+ */
+export function readLiveQuantityValue(inputId: string): number | null {
+  if (typeof document === "undefined") return null;
+  const el = document.querySelector(`#${inputId}`);
+  if (!(el instanceof HTMLInputElement)) return null;
+  const n = Math.trunc(Number(el.value));
+  if (!Number.isFinite(n) || n < 1 || n > 1000) return null;
+  return n;
+}
+
 export function useLiveQuantityReconciler(
   inputId: string,
   quantity: number,
@@ -48,11 +68,8 @@ export function useLiveQuantityReconciler(
   });
   useEffect(() => {
     const tick = () => {
-      if (typeof document === "undefined") return;
-      const el = document.querySelector(`#${inputId}`);
-      if (!(el instanceof HTMLInputElement)) return;
-      const n = Math.trunc(Number(el.value));
-      if (!Number.isFinite(n) || n < 1 || n > 1000) return;
+      const n = readLiveQuantityValue(inputId);
+      if (n === null) return;
       if (n !== quantityRef.current) onAdoptRef.current(n);
     };
     tick();

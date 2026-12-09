@@ -80,7 +80,10 @@ import {
   saveJoinIntentToAll,
 } from "@/lib/join-intent";
 import { recordFunnelEvent } from "@/lib/funnel";
-import { useLiveQuantityReconciler } from "./use-live-quantity-reconciler";
+import {
+  readLiveQuantityValue,
+  useLiveQuantityReconciler,
+} from "./use-live-quantity-reconciler";
 import type { z } from "zod";
 import { joinResponseSchema } from "@/shared/contracts";
 
@@ -136,7 +139,8 @@ function QuantityField({
 
 /**
  * Read the quantity the user actually typed, straight from the DOM
- * (B02f round 3 — live-acceptance defect, 2026-12-08).
+ * (B02f round 3 — live-acceptance defect, 2026-12-08; reader shared
+ * with the reconciler since round 5).
  *
  * The quantity input is a controlled input, so React state is
  * normally the truth — EXCEPT when the guest types while the JS
@@ -152,12 +156,7 @@ function QuantityField({
  * empty or unusable field (callers fall back to React state).
  */
 function readLiveQuantity(): number | null {
-  if (typeof document === "undefined") return null;
-  const el = document.querySelector("#join-quantity");
-  if (!(el instanceof HTMLInputElement)) return null;
-  const n = Math.trunc(Number(el.value));
-  if (!Number.isFinite(n) || n < 1 || n > 1000) return null;
-  return n;
+  return readLiveQuantityValue("join-quantity");
 }
 
 function TotalPreview({
@@ -469,6 +468,29 @@ export default function JoinForm({
     changeQuantityDraft(String(liveQty));
   });
 
+  /**
+   * B02f round 5 — click-time capture (proven live defect, 2026-12-09,
+   * staging 9682c821): a DOM-only quantity with state still "1" is
+   * snapped back to 1 by the FIRST re-render — and a consent-checkbox
+   * click IS a re-render (its setState re-renders the controlled
+   * input from state "1" before the submit reads it). The 500ms
+   * reconciler cannot help inside that window, and neither can the
+   * live-DOM read in openAuth()/submit() once the DOM has already
+   * snapped. So every control whose click can re-render the form
+   * captures the live DOM quantity on pointerdown — which fires
+   * BEFORE blur and BEFORE the click's re-render — and adopts it
+   * into state immediately; the consent checkbox captures it in its
+   * onChange before setting its own state, so the re-render it
+   * causes preserves the typed value instead of overwriting it.
+   * A no-op whenever DOM and state already agree (the normal path).
+   */
+  function captureLiveQuantity() {
+    const liveQty = readLiveQuantity();
+    if (liveQty !== null && liveQty !== quantity) {
+      changeQuantityDraft(String(liveQty));
+    }
+  }
+
   function openAuth() {
     // B02f round 3 — reconcile the live DOM value before trusting
     // React state (see readLiveQuantity): a desynced input would
@@ -562,7 +584,12 @@ export default function JoinForm({
           تحتاج إلى حساب موثّق قبل تأكيد الحجز — ولن يُحفظ أي حجز قبل أن تراجع التفاصيل وتؤكدها بنفسك بعد
           تسجيل الدخول.
         </p>
-        <button type="button" className="btn-primary mt-4 w-full" onClick={openAuth}>
+        <button
+          type="button"
+          className="btn-primary mt-4 w-full"
+          onPointerDown={captureLiveQuantity}
+          onClick={openAuth}
+        >
           تسجيل الدخول للانضمام
         </button>
         {authOpen ? <AuthSheet returnUrl={pathname} onClose={() => setAuthOpen(false)} /> : null}
@@ -638,7 +665,13 @@ export default function JoinForm({
           type="checkbox"
           className="mt-1 h-5 w-5 shrink-0 accent-primary"
           checked={acceptedTerms}
-          onChange={(e) => setAcceptedTerms(e.target.checked)}
+          onChange={(e) => {
+            // Round 5: adopt the live DOM quantity BEFORE the consent
+            // setState re-renders — otherwise the re-render snaps a
+            // DOM-only quantity back to state 1 before submit reads it.
+            captureLiveQuantity();
+            setAcceptedTerms(e.target.checked);
+          }}
           required
         />
         <span>قرأت تفاصيل العرض وشروط التسليم والإلغاء وأوافق عليها.</span>
@@ -657,7 +690,12 @@ export default function JoinForm({
           {error}
         </p>
       ) : null}
-      <button type="submit" className="btn-primary mt-4 w-full" disabled={busy || !acceptedTerms}>
+      <button
+        type="submit"
+        className="btn-primary mt-4 w-full"
+        disabled={busy || !acceptedTerms}
+        onPointerDown={captureLiveQuantity}
+      >
         {busy ? "جارٍ الإرسال…" : "انضم الآن"}
       </button>
       <p className="mt-2 text-sm text-muted">لا تدفع شيئًا الآن — الدفع عند الاستلام فقط.</p>
