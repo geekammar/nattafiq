@@ -23,6 +23,7 @@ import { useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { notifyGroupChanged } from "./freshness";
 import { formatDate, formatMoneyMinor } from "./format";
+import { useLiveQuantityReconciler } from "./use-live-quantity-reconciler";
 import type { z } from "zod";
 import { participationDtoSchema } from "@/shared/contracts";
 
@@ -137,6 +138,19 @@ export default function ParticipationActions({
     ["INTERESTED", "RESERVED"].includes(participation.state) &&
     !acceptedCurrent;
   const canWithdraw = !["WITHDRAWN", "REJECTED", "CANCELLED", "EXPIRED"].includes(participation.state);
+
+  // B02f round 4 — live-quantity reconciler (see the hook doc): the
+  // amend form has the same latent pattern as the join form — a
+  // DOM-only quantity (keystrokes that never reached React state) is
+  // overwritten by the next re-render (the reservation page also
+  // polls freshness every 15s), and this submit reads React state,
+  // so it would amend to the OLD quantity. Adopt a DOM-only value
+  // into state within 500ms, exactly like a typed change (which also
+  // voids the consent given for the previous quantity/total).
+  useLiveQuantityReconciler("res-quantity", quantity, (liveQty) => {
+    setQuantityDraft(String(liveQty));
+    setAmendmentConsent(false);
+  });
 
   return (
     <div className="space-y-4">

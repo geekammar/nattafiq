@@ -80,6 +80,7 @@ import {
   saveJoinIntentToAll,
 } from "@/lib/join-intent";
 import { recordFunnelEvent } from "@/lib/funnel";
+import { useLiveQuantityReconciler } from "./use-live-quantity-reconciler";
 import type { z } from "zod";
 import { joinResponseSchema } from "@/shared/contracts";
 
@@ -457,6 +458,17 @@ export default function JoinForm({
       saveJoinIntentToAll({ groupId, offerVersionId, quantity: n, savedAt: Date.now() });
     }
   }
+
+  // B02f round 4 — live-quantity reconciler (see the hook doc): a
+  // DOM-only quantity (keystrokes that never reached React state) is
+  // adopted into state within 500ms, so a freshness refresh can no
+  // longer snap the field back to 1 before openAuth()/submit() reads
+  // it. The adopt is exactly a quantity change, so the intent is
+  // persisted the same way.
+  useLiveQuantityReconciler("join-quantity", quantity, (liveQty) => {
+    changeQuantityDraft(String(liveQty));
+  });
+
   function openAuth() {
     // B02f round 3 — reconcile the live DOM value before trusting
     // React state (see readLiveQuantity): a desynced input would

@@ -135,11 +135,18 @@ jobs:
   # otherwise never uses); b02f-frictionless-auth creates 2 on
   # fixture-organizer-2 (two beforeAll groups, one per project);
   # b02r-hydration creates 1 on fixture-admin (desktop) + 1 on
-  # fixture-organizer-2 (mobile). b02f-r3-dialog-reset creates 1 on
-  # fixture-organizer (one beforeAll group; its shadow tests seed
-  # storage directly, no second group). Totals: organizer-3 = 4,
-  # organizer-4 = 4, fixture-admin = 3, fixture-organizer = 3,
-  # fixture-organizer-2 = 3 — all inside 5. No spec
+  # fixture-organizer-2 (mobile). b02f-r3-dialog-reset creates 2 on
+  # fixture-organizer (one beforeAll group PER PROJECT — a beforeAll
+  # runs once per project, not once per file). b02f-r4-refresh-snap
+  # creates 2 on fixture-admin (one beforeAll group per project; its
+  # amend test reuses that group, no second group). True totals
+  # (verified against the e2e-e database — the per-project beforeAll
+  # means b02f-frictionless-auth alone is 4 on fixture-organizer-2,
+  # two groups per project, not 2): organizer = 4 (invite-cross-tab
+  # 2 + r3 2), organizer-2 = 5 (frictionless-auth 4 + hydration
+  # mobile 1), organizer-3 = 4, organizer-4 = 4, fixture-admin = 5
+  # (frictionless-auth 2 + hydration desktop 1 + r4 2) — organizer-2
+  # and fixture-admin are AT the limit of 5. No spec
   # here redeems an invitation (0 invite attempts); the usability
   # abuse-report double-submit is 4 POSTs as fixture-buyer against a
   # 5/hour per-account limit. Do NOT add b01-refresh or the B02 specs
@@ -400,7 +407,7 @@ jobs:
         run: pnpm db:migrate
       - name: Seed fixture users for the B02 repair e2e journeys
         run: pnpm seed:test-fixtures
-      - run: pnpm exec playwright test --config playwright.b02.config.ts b02r-quantity-amendment.spec.ts b02r-usability.spec.ts b02r-frictionless-auth.spec.ts b02r-invite-cross-tab.spec.ts b02f-frictionless-auth.spec.ts b02f-r3-dialog-reset.spec.ts b02r-hydration.spec.ts
+      - run: pnpm exec playwright test --config playwright.b02.config.ts b02r-quantity-amendment.spec.ts b02r-usability.spec.ts b02r-frictionless-auth.spec.ts b02r-invite-cross-tab.spec.ts b02f-frictionless-auth.spec.ts b02f-r3-dialog-reset.spec.ts b02f-r4-refresh-snap.spec.ts b02r-hydration.spec.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
