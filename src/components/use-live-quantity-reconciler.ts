@@ -7,8 +7,8 @@ import { recordQtyEvent } from "@/lib/qty-snap-log";
  * Live-quantity reconciler (B02f round 4 — live-acceptance defect,
  * 2026-12-09).
  *
- * A controlled `type="number"` quantity input trusts React state — but
- * a user's keystrokes do not always reach React state. A value written
+ * A controlled quantity input trusts React state — but a user's
+ * keystrokes do not always reach React state. A value written
  * straight to the DOM (automation / autofill / a guest typing while
  * the bundle is still loading — anything that sets the field without
  * a React-visible input event) leaves state "1" while the field shows
@@ -18,11 +18,18 @@ import { recordQtyEvent } from "@/lib/qty-snap-log";
  * state "1", and the DOM value the user typed is overwritten back to
  * "1" — before the join/auth/amend action reads it. The action then
  * faithfully books qty 1 (live: quantity 1 behind the open Clerk
- * dialog, intent qty 1, amend prompt "you chose quantity 1"). The
- * stepper path never hit this: ArrowUp fires real input events, so
- * state was already 2 and the refresh preserved it. Reading the live
- * DOM value at action time (round 3) could not help either — by then
- * the refresh had already snapped the DOM back to 1.
+ * dialog, intent qty 1, amend prompt "you chose quantity 1").
+ *
+ * Round 8 note: the inputs are now digit-entry-only text inputs
+ * (`type="text"` + `inputMode="numeric"`, no native stepping), so
+ * the ArrowUp/ArrowDown stepping that caused the round-7 live S2
+ * snap (a native decrement of the focused number input firing a
+ * genuine `input` event with value "1" — probe P3) can no longer
+ * happen. The reconciler stays as defense-in-depth for the
+ * DOM-only-write desync above, which text inputs can still have
+ * (pre-hydration typing, autofill). Reading the live DOM value at
+ * action time (round 3) could not help either — by then the refresh
+ * had already snapped the DOM back to 1.
  *
  * The reconciler closes the gap: every 500ms it reads the live DOM
  * value of the field and, when it differs from React state, adopts it

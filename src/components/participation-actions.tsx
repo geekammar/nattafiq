@@ -216,6 +216,18 @@ export default function ParticipationActions({
   // identity for this form's scope and logs a remount when the node
   // is replaced.
   useLiveQuantityReconciler("res-quantity", quantity, (liveQty) => {
+    // B02f round 8 — same guard as the join form's reconciler
+    // (diagnosis §7 step 5c), with the draft cache as the durable
+    // source (the amend form has no join intent): never adopt the
+    // default "1" from a transient DOM while state and the cached
+    // draft agree on a larger quantity.
+    if (liveQty === 1 && quantity > 1) {
+      const cachedQty = Math.trunc(Number(getCachedDraft(amendScope)) || 0);
+      if (cachedQty === quantity) {
+        recordQtyEvent("draft", amendScope, quantity, quantity, "reconciler-guard");
+        return;
+      }
+    }
     changeAmendDraft(String(liveQty), "reconciler");
   }, 500, amendScope);
 
@@ -346,8 +358,16 @@ export default function ParticipationActions({
             // even if React state never captured their keystrokes
             // (same live-DOM read the join submit already does).
             // Round 6: the submit is logged with the quantities
-            // before/after.
-            const effectiveQuantity = readLiveQuantityValue("res-quantity") ?? quantity;
+            // before/after. Round 8: same cross-check as the join
+            // submit — a transient DOM "1" does not overwrite a
+            // state + cached draft that agree on >1.
+            const domQty = readLiveQuantityValue("res-quantity");
+            const cachedQty = Math.trunc(Number(getCachedDraft(amendScope)) || 0);
+            const effectiveQuantity =
+              domQty === 1 && quantity > 1 && cachedQty === quantity ? quantity : (domQty ?? quantity);
+            if (domQty === 1 && quantity > 1 && cachedQty === quantity) {
+              recordQtyEvent("draft", amendScope, quantity, quantity, "cross-check-dom-1");
+            }
             recordQtyEvent("submit", amendScope, quantity, effectiveQuantity, "submit");
             void run("quantity", () =>
               apiFetch<Participation>(`/api/v1/participations/${participation.id}/quantity`, {
@@ -396,12 +416,23 @@ export default function ParticipationActions({
             <label className="label" htmlFor="res-quantity">
               الكمية الجديدة (وحدة)
             </label>
+            {/*
+              B02f round 8 — digit entry only, same as the join form
+              (see its QuantityField comment): `type="text"` +
+              `inputMode="numeric"`, NOT `type="number"` — the amend
+              form has the identical native-stepping hazard (ArrowDown
+              / spinner decrements the focused number input through
+              the ordinary onChange path). No native stepping, no
+              spinner: the value can only change by explicit digit
+              entry. Validation/clamping unchanged (blur normalises
+              to 1..1000).
+            */}
             <input
               id="res-quantity"
               className="input"
-              type="number"
-              min={1}
-              max={1000}
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
               value={quantityDraft}
               onChange={(e) => {
                 // The consent was for the previous quantity/total —

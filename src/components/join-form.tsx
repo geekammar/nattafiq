@@ -140,12 +140,30 @@ function QuantityField({
       <label className="label" htmlFor="join-quantity">
         الكمية (وحدة)
       </label>
+      {/*
+        B02f round 8 — digit entry only: `type="text"` +
+        `inputMode="numeric"` (numeric keypad on mobile), NOT
+        `type="number"`. The round-7 live S2 snap was a NATIVE
+        decrement of the focused number input (ArrowDown keypress —
+        pressed to scroll while the field had focus — or the spinner
+        down-arrow): it fires a genuine `input` event with value
+        "1", so onChange faithfully overwrote state + draft cache +
+        intent to 1 and the join booked qty 1 (probe P3 reproduced
+        the exact panel signature locally; the prescribed
+        DOM/state/intent cross-checks cannot recover 2 once every
+        source agrees on 1). A text input has no native stepping —
+        ArrowUp/ArrowDown move nothing and there is no spinner — so
+        the value can only change by explicit digit entry (or paste),
+        which is exactly the deliberate edit the system trusts.
+        Validation/clamping is unchanged: the draft is a string,
+        blur normalises to 1..1000, the derived quantity clamps.
+      */}
       <input
         id="join-quantity"
         className="input"
-        type="number"
-        min={1}
-        max={1000}
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
         value={draft}
         onChange={(e) => onDraftChange(e.target.value)}
         onBlur={(e) => {
@@ -456,16 +474,41 @@ export default function JoinForm({
     // not a stale stored one. On an ordinary mount the DOM already
     // equals React state, so this is a no-op; it never runs on a
     // quantity change (the effect deps exclude it on purpose).
+    // B02f round 8 — peek BEFORE adopt (diagnosis §7 step 5a): the
+    // old order adopted the live DOM value first and peeked after,
+    // so a transient DOM "1" (remount window) could poison the
+    // intent before the peek restored it. Peek first; a DOM value
+    // equal to the default "1" is NEVER adopted while a valid intent
+    // holds a larger quantity for this group/offer — in that case
+    // the DOM is the suspect, not the intent. Any other fresh DOM
+    // choice still wins and is persisted, exactly as before.
+    const peekedBefore = peekJoinIntent(groupId, offerVersionId);
+    const validIntentQty =
+      peekedBefore.outcome === "restored"
+        ? normalizeJoinQuantity(peekedBefore.intent.quantity)
+        : null;
     const liveQty = readLiveQuantity();
+    let adoptedDom = false;
     if (liveQty !== null && liveQty !== quantity) {
-      restoreDraft(liveQty, "dom-adopt");
-      saveJoinIntentToAll({ groupId, offerVersionId, quantity: liveQty, savedAt: Date.now() });
+      const suspectDefault =
+        liveQty === 1 && validIntentQty !== null && validIntentQty > 1;
+      if (!suspectDefault) {
+        restoreDraft(liveQty, "dom-adopt");
+        saveJoinIntentToAll({ groupId, offerVersionId, quantity: liveQty, savedAt: Date.now() });
+        adoptedDom = true;
+      }
     }
     const result = peekJoinIntent(groupId, offerVersionId);
     if (result.outcome === "restored") {
       const restored = normalizeJoinQuantity(result.intent.quantity);
       if (restored !== null) {
-        restoreDraft(restored, "restore-layout");
+        // After a dom-adopt the intent already equals the fresh DOM
+        // choice — restoring from it again would only re-record a
+        // no-op "restore-layout" event (and, with the pre-adopt
+        // peek, could clobber the fresh choice with a stale one).
+        if (!adoptedDom && restored !== quantity) {
+          restoreDraft(restored, "restore-layout");
+        }
         if (
           signedIn &&
           existingReservation &&
@@ -562,6 +605,22 @@ export default function JoinForm({
   // the input's DOM node identity for this form's scope and logs a
   // remount when the node is replaced.
   useLiveQuantityReconciler("join-quantity", quantity, (liveQty) => {
+    // B02f round 8 — same guard as the layout effect (step 5c):
+    // never adopt the default "1" from a transient DOM while state
+    // and the saved intent agree on a larger quantity. The guard
+    // logs its firing (no-op draft event) so the ?debug=qty panel
+    // shows when it held.
+    if (liveQty === 1 && quantity > 1) {
+      const peeked = peekJoinIntent(groupId, offerVersionId);
+      const intentQty =
+        peeked.outcome === "restored"
+          ? normalizeJoinQuantity(peeked.intent.quantity)
+          : null;
+      if (intentQty !== null && intentQty === quantity) {
+        recordQtyEvent("draft", draftScope, quantity, quantity, "reconciler-guard");
+        return;
+      }
+    }
     changeQuantityDraft(String(liveQty), "reconciler");
   }, 500, draftScope);
 
@@ -588,6 +647,36 @@ export default function JoinForm({
     }
   }
 
+  /**
+   * B02f round 8 — DOM/state/intent cross-check (diagnosis §7 step
+   * 5b): the quantity an action books is the live DOM value —
+   * UNLESS the DOM reads exactly the default "1" while React state
+   * and the saved intent agree on a larger quantity. In that shape
+   * the DOM is the stale/transient one (remount window: the field
+   * was replaced and the new node has not been committed with the
+   * restored value yet) and state + intent are the truth. This guard
+   * only covers the transient-DOM shape: a genuine decrement to 1
+   * (digit entry) also rewrites state + intent to 1, so all three
+   * sources agree and the guard correctly stays silent — the
+   * native-stepping hazard itself is closed by the digit-entry-only
+   * input (see QuantityField).
+   */
+  function effectiveJoinQuantity(): number {
+    const domQty = readLiveQuantity();
+    if (domQty === 1 && quantity > 1) {
+      const peeked = peekJoinIntent(groupId, offerVersionId);
+      const intentQty =
+        peeked.outcome === "restored"
+          ? normalizeJoinQuantity(peeked.intent.quantity)
+          : null;
+      if (intentQty !== null && intentQty === quantity) {
+        recordQtyEvent("draft", draftScope, quantity, quantity, "cross-check-dom-1");
+        return quantity;
+      }
+    }
+    return domQty ?? quantity;
+  }
+
   function openAuth() {
     // B02f round 3 — reconcile the live DOM value before trusting
     // React state (see readLiveQuantity): a desynced input would
@@ -595,7 +684,10 @@ export default function JoinForm({
     // would faithfully restore the wrong quantity. Round 6: the
     // dialog open itself is logged with the quantities before/after
     // — the live evidence for whether the dialog open is the snap.
-    const effective = readLiveQuantity() ?? quantity;
+    // Round 8: effectiveJoinQuantity() cross-checks DOM/state/intent
+    // first (a transient DOM "1" does not overwrite a state+intent
+    // that agree on >1).
+    const effective = effectiveJoinQuantity();
     if (effective !== quantity) changeQuantityDraft(String(effective), "openAuth");
     recordQtyEvent("dialog", draftScope, quantity, effective, "openAuth");
     saveJoinIntentToAll({ groupId, offerVersionId, quantity: effective, savedAt: Date.now() });
@@ -609,8 +701,9 @@ export default function JoinForm({
     // B02f round 3 — same live-read as openAuth: the quantity that
     // is booked must be the one the user sees in the input, even if
     // React state never captured their keystrokes. Round 6: the
-    // submit is logged with the quantities before/after.
-    const effective = readLiveQuantity() ?? quantity;
+    // submit is logged with the quantities before/after. Round 8:
+    // effectiveJoinQuantity() cross-checks DOM/state/intent first.
+    const effective = effectiveJoinQuantity();
     if (effective !== quantity) changeQuantityDraft(String(effective), "submit");
     recordQtyEvent("submit", draftScope, quantity, effective, "submit");
     setError(null);

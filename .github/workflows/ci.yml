@@ -154,11 +154,16 @@ jobs:
   # reservation on the shared group). True totals
   # (verified against the e2e-e database — the per-project beforeAll
   # means b02f-frictionless-auth alone is 4 on fixture-organizer-2,
-  # two groups per project, not 2): organizer = 4 (invite-cross-tab
-  # 2 + r3 2), organizer-2 = 5 (frictionless-auth 4 + hydration
-  # mobile 1), organizer-3 = 4, organizer-4 = 4, fixture-admin = 5
-  # (frictionless-auth 2 + hydration desktop 1 + r4 2) — organizer-2
-  # and fixture-admin are AT the limit of 5. buyer-2 = 4 (r5 2 + r6 2).
+  # two groups per project, not 2): organizer = 5 (invite-cross-tab
+  # 2 + r3 2 + r8 desktop 1), organizer-2 = 5 (frictionless-auth 4 +
+  # hydration mobile 1), organizer-3 = 5 (quantity-amendment 2 +
+  # usability 2 + r8 mobile 1), organizer-4 = 4, fixture-admin = 5
+  # (frictionless-auth 2 + hydration desktop 1 + r4 2) — organizer,
+  # organizer-2, organizer-3 and fixture-admin are AT the limit of 5.
+  # buyer-2 = 4 (r5 2 + r6 2). b02f-r8-consent-snap creates 2 (one
+  # beforeAll group per project, creator split by project — desktop
+  # on fixture-organizer, mobile on fixture-organizer-3 — because no
+  # single account had headroom 2).
   # No spec
   # here redeems an invitation (0 invite attempts); the usability
   # abuse-report double-submit is 4 POSTs as fixture-buyer against a
@@ -420,7 +425,7 @@ jobs:
         run: pnpm db:migrate
       - name: Seed fixture users for the B02 repair e2e journeys
         run: pnpm seed:test-fixtures
-      - run: pnpm exec playwright test --config playwright.b02.config.ts b02r-quantity-amendment.spec.ts b02r-usability.spec.ts b02r-frictionless-auth.spec.ts b02r-invite-cross-tab.spec.ts b02f-frictionless-auth.spec.ts b02f-r3-dialog-reset.spec.ts b02f-r4-refresh-snap.spec.ts b02f-r5-click-snap.spec.ts b02f-r6-diagnosis.spec.ts b02r-hydration.spec.ts
+      - run: pnpm exec playwright test --config playwright.b02.config.ts b02r-quantity-amendment.spec.ts b02r-usability.spec.ts b02r-frictionless-auth.spec.ts b02r-invite-cross-tab.spec.ts b02f-frictionless-auth.spec.ts b02f-r3-dialog-reset.spec.ts b02f-r4-refresh-snap.spec.ts b02f-r5-click-snap.spec.ts b02f-r6-diagnosis.spec.ts b02f-r8-consent-snap.spec.ts b02r-hydration.spec.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
