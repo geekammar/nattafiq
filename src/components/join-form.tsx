@@ -87,6 +87,7 @@ import {
   setCachedDraft,
 } from "@/lib/draft-cache";
 import { noteQtyMount, recordQtyEvent } from "@/lib/qty-snap-log";
+import QtySnapPanel from "./qty-snap-panel";
 import {
   readLiveQuantityValue,
   useLiveQuantityReconciler,
@@ -666,38 +667,43 @@ export default function JoinForm({
 
   if (!signedIn) {
     return (
-      <div className="card" aria-label="الانضمام إلى المجموعة">
-        <h2 className="text-xl">انضم إلى المجموعة</h2>
-        <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} onDraftBlur={(d) => changeQuantityDraft(d, "blur")} minUnits={minUnits} maxUnits={maxUnits} />
-        <TotalPreview
-          pricingKind={pricingKind}
-          unitPriceMinor={unitPriceMinor}
-          quantity={quantity}
-          totalMinor={totalMinor}
-          totalOverCap={totalOverCap}
-          extraPerUnitMinor={extraPerUnitMinor}
-          extraPerParticipantMinor={extraPerParticipantMinor}
-        />
-        <TermsSummary deliveryTerms={deliveryTerms} cancellationTerms={cancellationTerms} />
-        {staleIntent ? (
-          <p className="mt-3 rounded-md bg-warning-soft px-3 py-2 text-sm font-bold" role="status">
-            تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
+      <>
+        <div className="card" aria-label="الانضمام إلى المجموعة">
+          <h2 className="text-xl">انضم إلى المجموعة</h2>
+          <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} onDraftBlur={(d) => changeQuantityDraft(d, "blur")} minUnits={minUnits} maxUnits={maxUnits} />
+          <TotalPreview
+            pricingKind={pricingKind}
+            unitPriceMinor={unitPriceMinor}
+            quantity={quantity}
+            totalMinor={totalMinor}
+            totalOverCap={totalOverCap}
+            extraPerUnitMinor={extraPerUnitMinor}
+            extraPerParticipantMinor={extraPerParticipantMinor}
+          />
+          <TermsSummary deliveryTerms={deliveryTerms} cancellationTerms={cancellationTerms} />
+          {staleIntent ? (
+            <p className="mt-3 rounded-md bg-warning-soft px-3 py-2 text-sm font-bold" role="status">
+              تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
+            </p>
+          ) : null}
+          <p className="mt-3 text-sm text-muted">
+            تحتاج إلى حساب موثّق قبل تأكيد الحجز — ولن يُحفظ أي حجز قبل أن تراجع التفاصيل وتؤكدها بنفسك بعد
+            تسجيل الدخول.
           </p>
-        ) : null}
-        <p className="mt-3 text-sm text-muted">
-          تحتاج إلى حساب موثّق قبل تأكيد الحجز — ولن يُحفظ أي حجز قبل أن تراجع التفاصيل وتؤكدها بنفسك بعد
-          تسجيل الدخول.
-        </p>
-        <button
-          type="button"
-          className="btn-primary mt-4 w-full"
-          onPointerDown={() => captureLiveQuantity()}
-          onClick={openAuth}
-        >
-          تسجيل الدخول للانضمام
-        </button>
-        {authOpen ? <AuthSheet returnUrl={pathname} onClose={() => setAuthOpen(false)} /> : null}
-      </div>
+          <button
+            type="button"
+            className="btn-primary mt-4 w-full"
+            onPointerDown={() => captureLiveQuantity()}
+            onClick={openAuth}
+          >
+            تسجيل الدخول للانضمام
+          </button>
+          {authOpen ? <AuthSheet returnUrl={pathname} onClose={() => setAuthOpen(false)} /> : null}
+        </div>
+        {/* B02f round 7 — observe only: renders nothing without
+          ?debug=qty; no quantity logic touched. */}
+        <QtySnapPanel scope={draftScope} stateQty={quantity} inputId="join-quantity" />
+      </>
     );
   }
 
@@ -748,65 +754,70 @@ export default function JoinForm({
   }
 
   return (
-    <form onSubmit={submit} className="card" aria-label="الانضمام إلى المجموعة">
-      <h2 className="text-xl">انضم إلى المجموعة</h2>
-      {staleIntent ? (
-        <p className="mt-3 rounded-md bg-warning-soft px-3 py-2 text-sm font-bold" role="status">
-          تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
-        </p>
-      ) : null}
-      <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} onDraftBlur={(d) => changeQuantityDraft(d, "blur")} minUnits={minUnits} maxUnits={maxUnits} />
-      <TotalPreview
-        pricingKind={pricingKind}
-        unitPriceMinor={unitPriceMinor}
-        quantity={quantity}
-        totalMinor={totalMinor}
-        totalOverCap={totalOverCap}
-        extraPerUnitMinor={extraPerUnitMinor}
-        extraPerParticipantMinor={extraPerParticipantMinor}
-      />
-      <TermsSummary deliveryTerms={deliveryTerms} cancellationTerms={cancellationTerms} />
-      <label className="mt-4 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
-        <input
-          type="checkbox"
-          className="mt-1 h-5 w-5 shrink-0 accent-primary"
-          checked={acceptedTerms}
-          onChange={(e) => {
-            // Round 5: adopt the live DOM quantity BEFORE the consent
-            // setState re-renders — otherwise the re-render snaps a
-            // DOM-only quantity back to state 1 before submit reads it.
-            // Round 6: logged as "capture-checkbox" so the snap log
-            // can tell a checkbox re-render snap from a pointerdown one.
-            captureLiveQuantity("capture-checkbox");
-            setAcceptedTerms(e.target.checked);
-          }}
-          required
+    <>
+      <form onSubmit={submit} className="card" aria-label="الانضمام إلى المجموعة">
+        <h2 className="text-xl">انضم إلى المجموعة</h2>
+        {staleIntent ? (
+          <p className="mt-3 rounded-md bg-warning-soft px-3 py-2 text-sm font-bold" role="status">
+            تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
+          </p>
+        ) : null}
+        <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} onDraftBlur={(d) => changeQuantityDraft(d, "blur")} minUnits={minUnits} maxUnits={maxUnits} />
+        <TotalPreview
+          pricingKind={pricingKind}
+          unitPriceMinor={unitPriceMinor}
+          quantity={quantity}
+          totalMinor={totalMinor}
+          totalOverCap={totalOverCap}
+          extraPerUnitMinor={extraPerUnitMinor}
+          extraPerParticipantMinor={extraPerParticipantMinor}
         />
-        <span>قرأت تفاصيل العرض وشروط التسليم والإلغاء وأوافق عليها.</span>
-      </label>
-      <label className="mt-2 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
-        <input
-          type="checkbox"
-          className="mt-1 h-5 w-5 shrink-0 accent-primary"
-          checked={waitlistIfFull}
-          onChange={(e) => setWaitlistIfFull(e.target.checked)}
-        />
-        <span>إذا اكتملت السعة، ضعني في قائمة الانتظار بدلًا من رفض الطلب.</span>
-      </label>
-      {error ? (
-        <p className="mt-3 text-sm font-bold text-danger" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <button
-        type="submit"
-        className="btn-primary mt-4 w-full"
-        disabled={busy || !acceptedTerms}
-        onPointerDown={() => captureLiveQuantity()}
-      >
-        {busy ? "جارٍ الإرسال…" : "انضم الآن"}
-      </button>
-      <p className="mt-2 text-sm text-muted">لا تدفع شيئًا الآن — الدفع عند الاستلام فقط.</p>
-    </form>
+        <TermsSummary deliveryTerms={deliveryTerms} cancellationTerms={cancellationTerms} />
+        <label className="mt-4 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1 h-5 w-5 shrink-0 accent-primary"
+            checked={acceptedTerms}
+            onChange={(e) => {
+              // Round 5: adopt the live DOM quantity BEFORE the consent
+              // setState re-renders — otherwise the re-render snaps a
+              // DOM-only quantity back to state 1 before submit reads it.
+              // Round 6: logged as "capture-checkbox" so the snap log
+              // can tell a checkbox re-render snap from a pointerdown one.
+              captureLiveQuantity("capture-checkbox");
+              setAcceptedTerms(e.target.checked);
+            }}
+            required
+          />
+          <span>قرأت تفاصيل العرض وشروط التسليم والإلغاء وأوافق عليها.</span>
+        </label>
+        <label className="mt-2 flex min-h-[44px] cursor-pointer items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1 h-5 w-5 shrink-0 accent-primary"
+            checked={waitlistIfFull}
+            onChange={(e) => setWaitlistIfFull(e.target.checked)}
+          />
+          <span>إذا اكتملت السعة، ضعني في قائمة الانتظار بدلًا من رفض الطلب.</span>
+        </label>
+        {error ? (
+          <p className="mt-3 text-sm font-bold text-danger" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <button
+          type="submit"
+          className="btn-primary mt-4 w-full"
+          disabled={busy || !acceptedTerms}
+          onPointerDown={() => captureLiveQuantity()}
+        >
+          {busy ? "جارٍ الإرسال…" : "انضم الآن"}
+        </button>
+        <p className="mt-2 text-sm text-muted">لا تدفع شيئًا الآن — الدفع عند الاستلام فقط.</p>
+      </form>
+      {/* B02f round 7 — observe only: renders nothing without
+        ?debug=qty; no quantity logic touched. */}
+      <QtySnapPanel scope={draftScope} stateQty={quantity} inputId="join-quantity" />
+    </>
   );
 }

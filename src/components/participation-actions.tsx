@@ -29,6 +29,7 @@ import {
   setCachedDraft,
 } from "@/lib/draft-cache";
 import { noteQtyMount, recordQtyEvent } from "@/lib/qty-snap-log";
+import QtySnapPanel from "./qty-snap-panel";
 import {
   readLiveQuantityValue,
   useLiveQuantityReconciler,
@@ -448,6 +449,12 @@ export default function ParticipationActions({
             {busy === "quantity" ? "جارٍ الحفظ…" : "حفظ الكمية"}
           </button>
         </form>
+      ) : null}
+
+      {/* B02f round 7 — observe only (control for S3): renders
+        nothing without ?debug=qty; no quantity logic touched. */}
+      {canChange ? (
+        <QtySnapPanel scope={amendScope} stateQty={quantity} inputId="res-quantity" />
       ) : null}
 
       {canAccept ? (

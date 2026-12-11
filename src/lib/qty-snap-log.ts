@@ -55,6 +55,95 @@ const MAX_QTY_SNAP_EVENTS = 200;
 
 const events: QtySnapEvent[] = [];
 
+/**
+ * B02f round 7 — sessionStorage mirror of the snap log (observation
+ * only). The in-memory buffer dies on a full page load, and the S1
+ * sign-in round-trip IS a full navigation — so without a mirror the
+ * panel would only ever see the current page lifetime and the
+ * pre-sign-in evidence would be gone. Every recorded event is
+ * mirrored (last 200) under this key and reloaded once per page
+ * lifetime, so the trail survives the post-sign-in navigation.
+ * Same content as the in-memory log (quantities + causes + scopes
+ * only); no identity, no token, no price. Best-effort: storage
+ * failures are swallowed, never thrown.
+ */
+export const QTY_SNAP_LOG_MIRROR_KEY = "nattafiq:qty-log:v1";
+
+function getMirrorStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
+  try {
+    if (typeof window === "undefined") return null;
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function isValidQtySnapEvent(value: unknown): value is QtySnapEvent {
+  if (typeof value !== "object" || value === null) return false;
+  const e = value as Record<string, unknown>;
+  return (
+    typeof e.t === "number" &&
+    Number.isFinite(e.t) &&
+    (e.kind === "mount" ||
+      e.kind === "remount" ||
+      e.kind === "draft" ||
+      e.kind === "reset" ||
+      e.kind === "refresh" ||
+      e.kind === "session" ||
+      e.kind === "dialog" ||
+      e.kind === "submit") &&
+    typeof e.scope === "string" &&
+    (typeof e.qtyFrom === "number" || e.qtyFrom === null) &&
+    (typeof e.qtyTo === "number" || e.qtyTo === null) &&
+    typeof e.cause === "string" &&
+    (e.detail === undefined || typeof e.detail === "string")
+  );
+}
+
+function mirrorQtySnapLog(): void {
+  const storage = getMirrorStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(
+      QTY_SNAP_LOG_MIRROR_KEY,
+      JSON.stringify(events.slice(-MAX_QTY_SNAP_EVENTS)),
+    );
+  } catch {
+    // Best-effort only: a full or blocked store must never break
+    // the quantity flow it observes.
+  }
+}
+
+let mirrorLoaded = false;
+
+/**
+ * Reload the mirrored events from the previous page lifetime into
+ * the in-memory buffer (once per page lifetime). Called lazily from
+ * both recordQtyEvent and getQtySnapLog so the trail is present
+ * before any reader — or any first event of this lifetime — can
+ * overwrite it. A no-op in node/SSR (no window) and when the
+ * mirror is absent or malformed.
+ */
+export function loadQtySnapLogMirror(): void {
+  if (mirrorLoaded) return;
+  mirrorLoaded = true;
+  const storage = getMirrorStorage();
+  if (!storage) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(storage.getItem(QTY_SNAP_LOG_MIRROR_KEY) ?? "");
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed)) return;
+  for (const item of parsed) {
+    if (isValidQtySnapEvent(item)) events.push(item);
+  }
+  if (events.length > MAX_QTY_SNAP_EVENTS) {
+    events.splice(0, events.length - MAX_QTY_SNAP_EVENTS);
+  }
+}
+
 /** Per-scope mount counter (module state resets on a full page load,
  *  so count > 1 means a soft remount within this page lifetime). */
 const mountCounts = new Map<string, number>();
@@ -86,6 +175,10 @@ export function recordQtyEvent(
   cause: string,
   detail?: string,
 ): void {
+  // Round 7: load the previous lifetime's mirrored trail BEFORE
+  // this lifetime's first event is recorded, so the mirror is
+  // never overwritten with only the new events.
+  loadQtySnapLogMirror();
   const event: QtySnapEvent = {
     t: Date.now(),
     kind,
@@ -97,6 +190,7 @@ export function recordQtyEvent(
   };
   events.push(event);
   if (events.length > MAX_QTY_SNAP_EVENTS) events.splice(0, events.length - MAX_QTY_SNAP_EVENTS);
+  mirrorQtySnapLog();
   // Browser console only: in node (unit tests, SSR) the log lives in
   // memory and console.debug would only pollute test output. The
   // mirror is deliberate — live acceptance reads the snap trail from
@@ -114,13 +208,25 @@ export function recordQtyEvent(
 
 /** Return a copy of the recorded events, oldest first. */
 export function getQtySnapLog(): QtySnapEvent[] {
+  // Round 7: a reader must see the previous lifetime's trail too —
+  // the panel reads through here on every tick.
+  loadQtySnapLogMirror();
   return [...events];
 }
 
-/** Test-only: empty the buffer. */
+/** Test-only: empty the buffer (and the mirror, when storage exists). */
 export function clearQtySnapLog(): void {
   events.length = 0;
   mountCounts.clear();
+  mirrorLoaded = false;
+  const storage = getMirrorStorage();
+  if (storage) {
+    try {
+      storage.removeItem(QTY_SNAP_LOG_MIRROR_KEY);
+    } catch {
+      // Best-effort only.
+    }
+  }
 }
 
 /**
@@ -131,4 +237,13 @@ export function noteQtyMount(scope: string): number {
   const next = (mountCounts.get(scope) ?? 0) + 1;
   mountCounts.set(scope, next);
   return next;
+}
+
+/**
+ * B02f round 7 — read-only mount count for a scope (0 when the form
+ * never mounted in this page lifetime). Lets the diagnostics panel
+ * show the mount count without recording anything.
+ */
+export function getQtyMountCount(scope: string): number {
+  return mountCounts.get(scope) ?? 0;
 }
