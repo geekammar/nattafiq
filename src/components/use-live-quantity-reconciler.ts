@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { recordQtyEvent } from "@/lib/qty-snap-log";
 
 /**
  * Live-quantity reconciler (B02f round 4 — live-acceptance defect,
@@ -59,15 +60,38 @@ export function useLiveQuantityReconciler(
   quantity: number,
   onAdopt: (liveQty: number) => void,
   intervalMs = 500,
+  /**
+   * Optional snap-log scope (e.g. `join:<groupId>:<offerVersionId>`).
+   * When given, a change of the input's DOM node identity between
+   * ticks is recorded as a "remount" event — the live signal for a
+   * form remount (B02f round 6: the remount is the prime suspect for
+   * the at-click 2 -> 1 reset, and node identity is the only cheap
+   * way to observe it from inside the component).
+   */
+  logScope?: string,
 ): void {
   const quantityRef = useRef(quantity);
   const onAdoptRef = useRef(onAdopt);
+  const lastElRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     quantityRef.current = quantity;
     onAdoptRef.current = onAdopt;
   });
   useEffect(() => {
     const tick = () => {
+      const el = document.querySelector(`#${inputId}`);
+      if (logScope && el instanceof HTMLInputElement) {
+        if (lastElRef.current !== null && el !== lastElRef.current) {
+          recordQtyEvent(
+            "remount",
+            logScope,
+            quantityRef.current,
+            readLiveQuantityValue(inputId),
+            "input-node-changed",
+          );
+        }
+        lastElRef.current = el;
+      }
       const n = readLiveQuantityValue(inputId);
       if (n === null) return;
       if (n !== quantityRef.current) onAdoptRef.current(n);
@@ -75,5 +99,5 @@ export function useLiveQuantityReconciler(
     tick();
     const id = window.setInterval(tick, intervalMs);
     return () => window.clearInterval(id);
-  }, [inputId, intervalMs]);
+  }, [inputId, intervalMs, logScope]);
 }

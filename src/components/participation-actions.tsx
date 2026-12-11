@@ -19,10 +19,16 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { notifyGroupChanged } from "./freshness";
 import { formatDate, formatMoneyMinor } from "./format";
+import {
+  amendDraftScope,
+  getCachedDraft,
+  setCachedDraft,
+} from "@/lib/draft-cache";
+import { noteQtyMount, recordQtyEvent } from "@/lib/qty-snap-log";
 import {
   readLiveQuantityValue,
   useLiveQuantityReconciler,
@@ -31,6 +37,12 @@ import type { z } from "zod";
 import { participationDtoSchema } from "@/shared/contracts";
 
 type Participation = z.infer<typeof participationDtoSchema>;
+
+/** B02f round 6 — same pre-paint mount logging as JoinForm (see its
+ *  isomorphic-layout-effect comment): the browser gets the layout
+ *  effect, the server the passive one. */
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export default function ParticipationActions({
   participation,
@@ -65,7 +77,19 @@ export default function ParticipationActions({
   // mobile keyboards) snapped the value back to 1 mid-edit. The draft
   // may be "" while typing; the numeric quantity is derived (clamped
   // 1..1000, empty/invalid → 1) and committed on blur/submit.
-  const [quantityDraft, setQuantityDraft] = useState(String(participation.quantity));
+  //
+  // B02f round 6 — remount-proof draft, same as the join form: the
+  // initial value reads the page-lifetime draft cache (module state,
+  // empty on a full page load and on the server — no hydration
+  // mismatch), falling back to the current reservation quantity.
+  // A remount (soft navigation away and back, RSC re-fetch) therefore
+  // initialises straight from the user's last draft instead of the
+  // reservation quantity — the live round-5 signature where an amend
+  // typed to 3 transiently snapped to 2 (the current quantity).
+  const amendScope = amendDraftScope(participation.id);
+  const [quantityDraft, setQuantityDraft] = useState(
+    () => getCachedDraft(amendScope) ?? String(participation.quantity),
+  );
   const quantity = Math.min(1000, Math.max(1, Math.trunc(Number(quantityDraft) || 1)));
   // Server-confirmed quantity after a successful amendment: shown in
   // "الكمية الحالية" immediately, instead of depending solely on the
@@ -142,6 +166,43 @@ export default function ParticipationActions({
     !acceptedCurrent;
   const canWithdraw = !["WITHDRAWN", "REJECTED", "CANCELLED", "EXPIRED"].includes(participation.state);
 
+  const mountLoggedRef = useRef(false);
+
+  /**
+   * Every amend draft change: set state + draft cache + snap log.
+   * Typing / blur / reconciler adopts void the consent (it was given
+   * for the previous quantity/total); captures and the server-confirmed
+   * update do not (the consent is given/set for the adopted quantity
+   * in the same handler, or the amendment is already saved).
+   */
+  function changeAmendDraft(draft: string, cause: string, voidConsent = true) {
+    const prev = quantity;
+    setQuantityDraft(draft);
+    setCachedDraft(amendScope, draft);
+    if (voidConsent) setAmendmentConsent(false);
+    const n = Math.trunc(Number(draft) || 0);
+    recordQtyEvent("draft", amendScope, prev, n >= 1 ? n : null, cause);
+  }
+
+  // B02f round 6 — mount logging (pre-paint, like the join form):
+  // record the mount (mount number > 1 = soft remount within this
+  // page lifetime) and the initial draft the form renders with — the
+  // live evidence for whether the form ever painted the reservation
+  // quantity first. Runs once per instance.
+  useIsomorphicLayoutEffect(() => {
+    if (mountLoggedRef.current) return;
+    mountLoggedRef.current = true;
+    const mountNo = noteQtyMount(amendScope);
+    recordQtyEvent(
+      mountNo > 1 ? "remount" : "mount",
+      amendScope,
+      null,
+      Math.trunc(Number(quantityDraft) || 1),
+      "mount",
+      `mount ${mountNo}`,
+    );
+  }, []);
+
   // B02f round 4 — live-quantity reconciler (see the hook doc): the
   // amend form has the same latent pattern as the join form — a
   // DOM-only quantity (keystrokes that never reached React state) is
@@ -150,10 +211,12 @@ export default function ParticipationActions({
   // so it would amend to the OLD quantity. Adopt a DOM-only value
   // into state within 500ms, exactly like a typed change (which also
   // voids the consent given for the previous quantity/total).
+  // Round 6: the reconciler also watches the input's DOM node
+  // identity for this form's scope and logs a remount when the node
+  // is replaced.
   useLiveQuantityReconciler("res-quantity", quantity, (liveQty) => {
-    setQuantityDraft(String(liveQty));
-    setAmendmentConsent(false);
-  });
+    changeAmendDraft(String(liveQty), "reconciler");
+  }, 500, amendScope);
 
   /**
    * B02f round 5 — click-time capture (proven live defect, 2026-12-09,
@@ -172,10 +235,12 @@ export default function ParticipationActions({
    * capture in the same handler), so the capture deliberately does
    * NOT void it the way the reconciler's adopt does.
    */
-  function captureLiveQuantity() {
+  function captureLiveQuantity(cause: string = "capture-pointerdown") {
     const liveQty = readLiveQuantityValue("res-quantity");
     if (liveQty !== null && liveQty !== quantity) {
-      setQuantityDraft(String(liveQty));
+      // No consent void here: the consent is set for the adopted
+      // quantity in the same handler (see the checkbox onChange).
+      changeAmendDraft(String(liveQty), cause, false);
     }
   }
 
@@ -279,7 +344,10 @@ export default function ParticipationActions({
             // Round 5: book the quantity the user sees in the field,
             // even if React state never captured their keystrokes
             // (same live-DOM read the join submit already does).
+            // Round 6: the submit is logged with the quantities
+            // before/after.
             const effectiveQuantity = readLiveQuantityValue("res-quantity") ?? quantity;
+            recordQtyEvent("submit", amendScope, quantity, effectiveQuantity, "submit");
             void run("quantity", () =>
               apiFetch<Participation>(`/api/v1/participations/${participation.id}/quantity`, {
                 method: "PATCH",
@@ -293,10 +361,12 @@ export default function ParticipationActions({
               setAmendmentConsent(false);
               // Server-confirmed result: show it immediately (and
               // keep the input on the confirmed value) instead of
-              // waiting on the refresh.
+              // waiting on the refresh. The cache is updated with
+              // it (round 6), so a remount after the save keeps the
+              // confirmed quantity instead of the old draft.
               if (updated) {
                 setConfirmedQuantity(updated.quantity);
-                setQuantityDraft(String(updated.quantity));
+                changeAmendDraft(String(updated.quantity), "confirmed", false);
               }
             });
           }}
@@ -333,14 +403,13 @@ export default function ParticipationActions({
               max={1000}
               value={quantityDraft}
               onChange={(e) => {
-                setQuantityDraft(e.target.value);
                 // The consent was for the previous quantity/total —
                 // a new quantity needs a fresh explicit consent.
-                setAmendmentConsent(false);
+                changeAmendDraft(e.target.value, "typing");
               }}
               onBlur={(e) => {
                 const n = Math.trunc(Number(e.target.value) || 1);
-                setQuantityDraft(String(Math.min(1000, Math.max(1, n))));
+                changeAmendDraft(String(Math.min(1000, Math.max(1, n))), "blur");
               }}
               required
             />
@@ -357,8 +426,9 @@ export default function ParticipationActions({
                 // Round 5: adopt the live DOM quantity BEFORE the
                 // consent setState re-renders — otherwise the
                 // re-render snaps a DOM-only quantity back to
-                // state 1 before the save reads it.
-                captureLiveQuantity();
+                // state 1 before the save reads it. Round 6: logged
+                // as "capture-checkbox".
+                captureLiveQuantity("capture-checkbox");
                 setAmendmentConsent(e.target.checked);
               }}
               required
@@ -373,7 +443,7 @@ export default function ParticipationActions({
             type="submit"
             className="btn-primary mt-3 w-full"
             disabled={busy !== null || !amendmentConsent}
-            onPointerDown={captureLiveQuantity}
+            onPointerDown={() => captureLiveQuantity()}
           >
             {busy === "quantity" ? "جارٍ الحفظ…" : "حفظ الكمية"}
           </button>

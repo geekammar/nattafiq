@@ -70,6 +70,7 @@ import {
   type InvalidationSignal,
 } from "@/shared/freshness";
 import { isGroupTerminal, type GroupLifecycle } from "@/shared/transitions";
+import { recordQtyEvent } from "@/lib/qty-snap-log";
 
 export interface FreshnessOptions {
   /** Public slug of the group shown, when known (narrows broadcasts). */
@@ -157,17 +158,25 @@ export function useFreshness({ slug, lifecycle, pollBaseMs, enabled = true }: Fr
   // forever (B02 closure §6). Only a VERIFIED success resets the
   // count — the poll tick's healthz probe (below). A throw from
   // router.refresh() itself is a genuine failure and counts.
-  const requestRefresh = useCallback((): boolean => {
+  const requestRefresh = useCallback((cause: string = "refresh"): boolean => {
     const gate = gateRef.current;
     if (!gate || !gate.tryAcquire(Date.now())) return false;
     try {
       router.refresh();
+      // B02f round 6 — every issued refresh is logged to the snap
+      // log with its cause (poll | focus | visibility | online |
+      // signal), so a live snap can be matched to the exact trigger:
+      // the round-4 model says a refresh re-render snaps a DOM-only
+      // quantity, and the log shows whether a refresh happened in
+      // the snap window. Gate-blocked calls issue no refresh and
+      // log nothing.
+      recordQtyEvent("refresh", `page:${slug ?? "unknown"}`, null, null, cause);
       return true;
     } catch {
       failuresRef.current += 1;
       return false;
     }
-  }, [router]);
+  }, [router, slug]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -213,33 +222,33 @@ export function useFreshness({ slug, lifecycle, pollBaseMs, enabled = true }: Fr
       if (cancelled) return;
       if (reachable) {
         failuresRef.current = 0;
-        requestRefresh();
+        requestRefresh("poll");
       } else {
         failuresRef.current += 1;
       }
       if (!cancelled) schedulePoll();
     };
-    const resumePolling = () => {
+    const resumePolling = (cause: "visibility" | "online") => {
       if (!shouldPoll(pollState())) return;
       // A resumed tab revalidates NOW (focus/visibility/online), then
       // the regular poll cadence takes over from the fresh state.
-      requestRefresh();
+      requestRefresh(cause);
       schedulePoll();
     };
 
     const onSignal = (signal: unknown) => {
       if (!isValidInvalidationSignal(signal)) return;
-      if (matchesSignal(signal, slug ?? null)) requestRefresh();
+      if (matchesSignal(signal, slug ?? null)) requestRefresh("signal");
     };
     const onBroadcast = (event: MessageEvent) => onSignal(event.data);
     const onWindowEvent = (event: Event) =>
       onSignal((event as CustomEvent<InvalidationSignal>).detail);
-    const onFocus = () => requestRefresh();
+    const onFocus = () => requestRefresh("focus");
     const onVisibility = () => {
-      if (!document.hidden) resumePolling();
+      if (!document.hidden) resumePolling("visibility");
       else clearTimer();
     };
-    const onOnline = () => resumePolling();
+    const onOnline = () => resumePolling("online");
     const onOffline = () => clearTimer();
 
     let channel: BroadcastChannel | null = null;

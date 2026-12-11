@@ -65,7 +65,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch } from "./api";
 import { AmendPromptCard } from "./amend-prompt";
 import AuthSheet from "./auth-sheet";
@@ -81,6 +81,13 @@ import {
 } from "@/lib/join-intent";
 import { recordFunnelEvent } from "@/lib/funnel";
 import {
+  clearCachedDraft,
+  getCachedDraft,
+  joinDraftScope,
+  setCachedDraft,
+} from "@/lib/draft-cache";
+import { noteQtyMount, recordQtyEvent } from "@/lib/qty-snap-log";
+import {
   readLiveQuantityValue,
   useLiveQuantityReconciler,
 } from "./use-live-quantity-reconciler";
@@ -88,6 +95,19 @@ import type { z } from "zod";
 import { joinResponseSchema } from "@/shared/contracts";
 
 type JoinResponse = z.infer<typeof joinResponseSchema>;
+
+/**
+ * B02f round 6 — pre-paint restore: the intent restore must run as a
+ * layout effect (synchronously after DOM mutations, BEFORE paint) so
+ * a remount never paints the initial quantity "1" first and a click
+ * in that window can never capture/persist it. `useEffect` on the
+ * server is a no-op and React warns about `useLayoutEffect` during
+ * SSR, so the browser gets the layout effect and the server the
+ * passive one — the choice is module-static (window is defined or
+ * not per environment), the hook call itself is unconditional.
+ */
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /**
  * Quantity input (B02f round 2 — live-acceptance caveat: the amend
@@ -102,11 +122,15 @@ type JoinResponse = z.infer<typeof joinResponseSchema>;
 function QuantityField({
   draft,
   onDraftChange,
+  onDraftBlur,
   minUnits,
   maxUnits,
 }: {
   draft: string;
   onDraftChange: (draft: string) => void;
+  /** Blur commit (round 6: logged as "blur", not "typing", so the
+   *  snap log can tell a deliberate blur-normalise from a snap). */
+  onDraftBlur?: (draft: string) => void;
   minUnits: number;
   maxUnits: number | null;
 }) {
@@ -125,7 +149,7 @@ function QuantityField({
         onChange={(e) => onDraftChange(e.target.value)}
         onBlur={(e) => {
           const n = Math.trunc(Number(e.target.value) || 1);
-          onDraftChange(String(Math.min(1000, Math.max(1, n))));
+          (onDraftBlur ?? onDraftChange)(String(Math.min(1000, Math.max(1, n))));
         }}
         required
       />
@@ -312,12 +336,24 @@ export default function JoinForm({
   // it is fulfilled (successful join), explicitly dismissed (amend
   // prompt), or overwritten by a newer choice.
   //
-  // Deliberately NOT initialised from storage: the initial state
-  // must be "1" on both server and client, or the SSR HTML and the
-  // hydrated value would mismatch (the very hydration defect fixed
-  // on this page in round 1). The restore effect applies the stored
-  // quantity immediately after mount instead.
-  const [quantityDraft, setQuantityDraft] = useState<string>("1");
+  // Deliberately NOT initialised from persistent storage: the
+  // initial state must be "1" on both server and client, or the SSR
+  // HTML and the hydrated value would mismatch (the very hydration
+  // defect fixed on this page in round 1). The restore effect
+  // applies the stored quantity immediately after mount instead.
+  //
+  // B02f round 6 — remount-proof draft, layer 1 (module draft
+  // cache): the initial value DOES read the page-lifetime cache —
+  // module state, not storage — so a REMOUNT initialises straight
+  // from the user's last draft instead of "1". The cache is empty
+  // on a full page load (and on the server), so SSR and the first
+  // client render still both see "1": no hydration mismatch. The
+  // cache is updated on every draft change and cleared when the
+  // draft is fulfilled (successful join / amend-prompt dismiss).
+  const draftScope = joinDraftScope(groupId, offerVersionId);
+  const [quantityDraft, setQuantityDraft] = useState<string>(
+    () => getCachedDraft(draftScope) ?? "1",
+  );
   const quantity = Math.min(
     1000,
     Math.max(1, Math.trunc(Number(quantityDraft) || 1)),
@@ -336,6 +372,13 @@ export default function JoinForm({
   } | null>(null);
   const [amendDismissed, setAmendDismissed] = useState(false);
   const authCompletedFired = useRef(false);
+  // B02f round 6 — mount logging (see the restore effect): the ref
+  // distinguishes a true remount (fresh instance, ref reset) from a
+  // dep-change re-run of the same mounted instance (e.g. the
+  // signedIn flip after auth) — only the first effect run per
+  // instance counts as a mount.
+  const mountLoggedRef = useRef(false);
+  const prevSignedInRef = useRef<boolean | null>(null);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -360,7 +403,50 @@ export default function JoinForm({
   // form behind the sign-in dialog keeps the chosen quantity even if
   // opening the dialog remounts it. The auth-completed funnel event
   // still fires only once per mount for signed-in users.
-  useEffect(() => {
+  /**
+   * Restore-path draft setter: set state + draft cache + snap log,
+   * WITHOUT re-saving the intent — the intent's TTL must not be
+   * refreshed by every remount. Used by the restore effect only.
+   */
+  function restoreDraft(qty: number, cause: string) {
+    const prev = quantity;
+    setQuantityDraft(String(qty));
+    setCachedDraft(draftScope, String(qty));
+    recordQtyEvent("draft", draftScope, prev, qty, cause);
+  }
+
+  useIsomorphicLayoutEffect(() => {
+    // B02f round 6 — mount logging (layer 2 of the remount-proof
+    // draft + the live observation channel): on the FIRST effect run
+    // of this instance, record the mount (mount number > 1 means a
+    // soft remount within this page lifetime) and the initial draft
+    // the form renders with — the live evidence for whether the form
+    // ever painted "1". A dep-change re-run of the same instance
+    // (e.g. the signedIn flip after auth) is NOT a mount and is not
+    // counted; a signedIn flip is logged as a session event instead.
+    if (!mountLoggedRef.current) {
+      mountLoggedRef.current = true;
+      const mountNo = noteQtyMount(draftScope);
+      recordQtyEvent(
+        mountNo > 1 ? "remount" : "mount",
+        draftScope,
+        null,
+        Math.trunc(Number(quantityDraft) || 1),
+        "mount",
+        `mount ${mountNo}`,
+      );
+    }
+    const prevSignedIn = prevSignedInRef.current;
+    if (prevSignedIn !== null && prevSignedIn !== signedIn) {
+      recordQtyEvent(
+        "session",
+        draftScope,
+        null,
+        quantity,
+        signedIn ? "signed-in" : "signed-out",
+      );
+    }
+    prevSignedInRef.current = signedIn;
     // B02f round 3 — pre-hydration desync reconciliation: a guest
     // who typed while the JS bundle was still loading left a DOM
     // value React never saw (state "1", input "2"). Adopt the live
@@ -371,14 +457,14 @@ export default function JoinForm({
     // quantity change (the effect deps exclude it on purpose).
     const liveQty = readLiveQuantity();
     if (liveQty !== null && liveQty !== quantity) {
-      setQuantityDraft(String(liveQty));
+      restoreDraft(liveQty, "dom-adopt");
       saveJoinIntentToAll({ groupId, offerVersionId, quantity: liveQty, savedAt: Date.now() });
     }
     const result = peekJoinIntent(groupId, offerVersionId);
     if (result.outcome === "restored") {
       const restored = normalizeJoinQuantity(result.intent.quantity);
       if (restored !== null) {
-        setQuantityDraft(String(restored));
+        restoreDraft(restored, "restore-layout");
         if (
           signedIn &&
           existingReservation &&
@@ -449,13 +535,21 @@ export default function JoinForm({
    *  the submit — e.g. between checking the consent box and clicking
    *  "انضم الآن" — restores the same quantity instead of 1. The
    *  stored intent is only a prefill: the reservation still needs
-   *  explicit confirmation and server revalidation. */
-  function changeQuantityDraft(draft: string) {
+   *  explicit confirmation and server revalidation. B02f round 6:
+   *  every change also updates the page-lifetime draft cache (the
+   *  remount-proof initial value) and the snap log with its cause —
+   *  typing | blur | reconciler | capture-pointerdown |
+   *  capture-checkbox | openAuth | submit — so a live snap can be
+   *  traced to the exact trigger. */
+  function changeQuantityDraft(draft: string, cause: string = "typing") {
+    const prev = quantity;
     setQuantityDraft(draft);
+    setCachedDraft(draftScope, draft);
     const n = Math.trunc(Number(draft) || 0);
     if (n >= 1 && n <= 1000) {
       saveJoinIntentToAll({ groupId, offerVersionId, quantity: n, savedAt: Date.now() });
     }
+    recordQtyEvent("draft", draftScope, prev, n >= 1 ? n : null, cause);
   }
 
   // B02f round 4 — live-quantity reconciler (see the hook doc): a
@@ -463,10 +557,12 @@ export default function JoinForm({
   // adopted into state within 500ms, so a freshness refresh can no
   // longer snap the field back to 1 before openAuth()/submit() reads
   // it. The adopt is exactly a quantity change, so the intent is
-  // persisted the same way.
+  // persisted the same way. Round 6: the reconciler also watches
+  // the input's DOM node identity for this form's scope and logs a
+  // remount when the node is replaced.
   useLiveQuantityReconciler("join-quantity", quantity, (liveQty) => {
-    changeQuantityDraft(String(liveQty));
-  });
+    changeQuantityDraft(String(liveQty), "reconciler");
+  }, 500, draftScope);
 
   /**
    * B02f round 5 — click-time capture (proven live defect, 2026-12-09,
@@ -484,10 +580,10 @@ export default function JoinForm({
    * causes preserves the typed value instead of overwriting it.
    * A no-op whenever DOM and state already agree (the normal path).
    */
-  function captureLiveQuantity() {
+  function captureLiveQuantity(cause: string = "capture-pointerdown") {
     const liveQty = readLiveQuantity();
     if (liveQty !== null && liveQty !== quantity) {
-      changeQuantityDraft(String(liveQty));
+      changeQuantityDraft(String(liveQty), cause);
     }
   }
 
@@ -495,9 +591,12 @@ export default function JoinForm({
     // B02f round 3 — reconcile the live DOM value before trusting
     // React state (see readLiveQuantity): a desynced input would
     // otherwise save intent qty 1 here and the whole return journey
-    // would faithfully restore the wrong quantity.
+    // would faithfully restore the wrong quantity. Round 6: the
+    // dialog open itself is logged with the quantities before/after
+    // — the live evidence for whether the dialog open is the snap.
     const effective = readLiveQuantity() ?? quantity;
-    if (effective !== quantity) setQuantityDraft(String(effective));
+    if (effective !== quantity) changeQuantityDraft(String(effective), "openAuth");
+    recordQtyEvent("dialog", draftScope, quantity, effective, "openAuth");
     saveJoinIntentToAll({ groupId, offerVersionId, quantity: effective, savedAt: Date.now() });
     recordFunnelEvent(groupId, "join_intent");
     recordFunnelEvent(groupId, "auth_started");
@@ -508,9 +607,11 @@ export default function JoinForm({
     e.preventDefault();
     // B02f round 3 — same live-read as openAuth: the quantity that
     // is booked must be the one the user sees in the input, even if
-    // React state never captured their keystrokes.
+    // React state never captured their keystrokes. Round 6: the
+    // submit is logged with the quantities before/after.
     const effective = readLiveQuantity() ?? quantity;
-    if (effective !== quantity) setQuantityDraft(String(effective));
+    if (effective !== quantity) changeQuantityDraft(String(effective), "submit");
+    recordQtyEvent("submit", draftScope, quantity, effective, "submit");
     setError(null);
     setBusy(true);
     try {
@@ -525,8 +626,11 @@ export default function JoinForm({
       });
       setDone(data);
       // The intent is fulfilled: the reservation exists, so the
-      // stored quantity must not prefill a later visit.
+      // stored quantity must not prefill a later visit. The draft
+      // cache is cleared with it (round 6), so a later visit starts
+      // from "1" again instead of the fulfilled draft.
       clearJoinIntentFromAll();
+      clearCachedDraft(draftScope);
       // Contextual install moment (PWA, B02 workstream C): a successful
       // join is a relevant place to offer installation. The prompt
       // component decides whether anything shows (Android prompt / iOS
@@ -564,7 +668,7 @@ export default function JoinForm({
     return (
       <div className="card" aria-label="الانضمام إلى المجموعة">
         <h2 className="text-xl">انضم إلى المجموعة</h2>
-        <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} minUnits={minUnits} maxUnits={maxUnits} />
+        <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} onDraftBlur={(d) => changeQuantityDraft(d, "blur")} minUnits={minUnits} maxUnits={maxUnits} />
         <TotalPreview
           pricingKind={pricingKind}
           unitPriceMinor={unitPriceMinor}
@@ -587,7 +691,7 @@ export default function JoinForm({
         <button
           type="button"
           className="btn-primary mt-4 w-full"
-          onPointerDown={captureLiveQuantity}
+          onPointerDown={() => captureLiveQuantity()}
           onClick={openAuth}
         >
           تسجيل الدخول للانضمام
@@ -634,7 +738,9 @@ export default function JoinForm({
         onDismiss={() => {
           // Explicit choice to keep the old quantity: the intent is
           // fulfilled by the decision, so it must not prompt again.
+          // The draft cache is cleared with it (round 6).
           clearJoinIntentFromAll();
+          clearCachedDraft(draftScope);
           setAmendDismissed(true);
         }}
       />
@@ -649,7 +755,7 @@ export default function JoinForm({
           تغيّر العرض أو انتهت صلاحية اختيارك السابق — راجع التفاصيل الحالية والكمية قبل الانضمام.
         </p>
       ) : null}
-      <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} minUnits={minUnits} maxUnits={maxUnits} />
+      <QuantityField draft={quantityDraft} onDraftChange={changeQuantityDraft} onDraftBlur={(d) => changeQuantityDraft(d, "blur")} minUnits={minUnits} maxUnits={maxUnits} />
       <TotalPreview
         pricingKind={pricingKind}
         unitPriceMinor={unitPriceMinor}
@@ -669,7 +775,9 @@ export default function JoinForm({
             // Round 5: adopt the live DOM quantity BEFORE the consent
             // setState re-renders — otherwise the re-render snaps a
             // DOM-only quantity back to state 1 before submit reads it.
-            captureLiveQuantity();
+            // Round 6: logged as "capture-checkbox" so the snap log
+            // can tell a checkbox re-render snap from a pointerdown one.
+            captureLiveQuantity("capture-checkbox");
             setAcceptedTerms(e.target.checked);
           }}
           required
@@ -694,7 +802,7 @@ export default function JoinForm({
         type="submit"
         className="btn-primary mt-4 w-full"
         disabled={busy || !acceptedTerms}
-        onPointerDown={captureLiveQuantity}
+        onPointerDown={() => captureLiveQuantity()}
       >
         {busy ? "جارٍ الإرسال…" : "انضم الآن"}
       </button>
