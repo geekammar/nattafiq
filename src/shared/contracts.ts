@@ -178,10 +178,20 @@ export const createInvitationSchema = z
   .object({ expiresAt: isoDateSchema.optional() })
   .strict();
 
-/** Invitation tokens are 32 random bytes, base64url (43 chars). */
+/**
+ * Invitation tokens are 32 random bytes, base64url (43 chars). The
+ * schema requires EXACTLY that shape — 43 chars, base64url alphabet
+ * only — so a token copied incompletely (truncated to 32–42 chars,
+ * which the old min(32) rule let through) or mistyped fails the
+ * schema with a distinct VALIDATION error ("copy the full link")
+ * instead of collapsing into the neutral NOT_FOUND the hash lookup
+ * returns for well-formed but unknown tokens. A well-formed 43-char
+ * token is still decided by the hash lookup alone, so the server
+ * never reveals whether such a token exists, expired, or was revoked.
+ */
 export const redeemInvitationSchema = z
   .object({
-    token: z.string().min(32).max(128),
+    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
     quantity: z.number().int().positive().max(1000),
     contactPrivate: plainText(500).optional(),
   })
@@ -197,10 +207,59 @@ export const rejectParticipationSchema = z
   })
   .strict();
 
+/**
+ * Membership revocation (B02c §5, ADR-005) — the explicit, authorized
+ * membership management operation. Owner-only; the reason is required
+ * and is stored in the audit trail (never a silent removal). The
+ * service additionally enforces the post-execution guard: a member
+ * who is part of an executed order, holds a live payment obligation
+ * or an open dispute, or has an open abuse report on the group cannot
+ * be revoked — the revoke is refused (CONFLICT), never silently
+ * applied. Revoking an active (non-executed) member cancels their
+ * live participation; their rows and audit history are never deleted.
+ */
+export const revokeMembershipSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    reason: plainText(500).refine((v) => v.trim().length >= 1, "reason is required"),
+  })
+  .strict();
+
+/** Result of a membership revocation: the membership state after the
+ *  operation plus the participation state it left behind (null when
+ *  the member held no live participation). */
+export const membershipDtoSchema = z
+  .object({
+    groupId: uuidSchema,
+    userId: uuidSchema,
+    status: z.enum(["PENDING", "APPROVED", "REVOKED"]),
+    revokedAt: isoDateSchema.nullable(),
+    participationState: z.string().nullable(),
+  })
+  .strict();
+
+/**
+ * Quantity amendment (B02 integrated repair, ADR-004) — SUPERSEDES the
+ * old B01 "quantity change clears acceptance" rule.
+ *
+ * A quantity change is a single explicit amendment step: the
+ * participant accepts the amended quantity AND the server-recalculated
+ * total on the CURRENT offer version. The server requires both:
+ *  - `offerVersionId` must equal the group's current offer version
+ *    (a changed offer is STALE_OFFER, never silently accepted), and
+ *  - `amendmentConsent: true` — explicit consent to the amended
+ *    quantity and total. Without it the amendment is refused.
+ * With consent, a RESERVED participation keeps its acceptance on the
+ * current offer at the new quantity, and its units keep counting in
+ * group progress. INTERESTED / WAITLISTED quantities never become
+ * reservations implicitly; an unaccepted offer is never restored
+ * without this consent.
+ */
 export const quantityPatchSchema = z
   .object({
     quantity: z.number().int().positive().max(1000),
     offerVersionId: uuidSchema,
+    amendmentConsent: z.literal(true),
   })
   .strict();
 
@@ -219,6 +278,26 @@ export const promoteParticipationSchema = z
 export const shareIntentSchema = z
   .object({
     channel: z.enum(["WHATSAPP", "TELEGRAM", "COPY", "SYSTEM_SHARE", "OTHER"]),
+  })
+  .strict();
+
+/**
+ * Frictionless-auth funnel events (analytics only — B02 closure §8,
+ * C21). Privacy-preserving by construction: the event name + group id
+ * only. No quantity, no identity, no token, no personal data — the
+ * actor is stored pseudonymously server-side (sha256 of the internal
+ * user id, or null for guests). "reservation_completed" is NOT in this
+ * enum: it is the existing server-side `reservation_created` product
+ * event emitted in the join transaction (plus `interest_created` for
+ * unknown-price interest), so the funnel's last step needs no client
+ * call and no new endpoint.
+ */
+export const FUNNEL_EVENT_NAMES = ["group_viewed", "join_intent", "auth_started", "auth_completed"] as const;
+export type FunnelEventName = (typeof FUNNEL_EVENT_NAMES)[number];
+
+export const funnelEventSchema = z
+  .object({
+    event: z.enum(FUNNEL_EVENT_NAMES),
   })
   .strict();
 
@@ -286,6 +365,261 @@ export const paymentInstructionsSchema = z
   })
   .strict();
 
+/* ------------------------------------------------- B02 command schemas */
+
+/** Open a confirmation round (Technical Design §5): expectedRevision,
+ *  offerVersionId, deadline. FINAL offer, minimum, current terms,
+ *  supplier acceptance source. Freezes terms. */
+export const openConfirmationRoundSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    offerVersionId: uuidSchema,
+    deadline: isoDateSchema,
+  })
+  .strict();
+
+/** Reopen collection (Technical Design §5): expectedRevision, optional
+ *  collectionDeadline. Invalidates the round; the announced deadline
+ *  must be valid (checked server-side against the clock). */
+export const reopenGroupSchema = z
+  .object({
+    expectedRevision: expectedRevisionSchema,
+    collectionDeadline: isoDateSchema.optional(),
+  })
+  .strict();
+
+/* --------------------------------------- B02 confirmation DTOs (workstream A) */
+
+/** One confirmation round, as the organizer (and the confirming
+ *  participant, for the open round only) sees it. */
+export const confirmationRoundDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    offerVersionId: uuidSchema,
+    status: z.enum(["OPEN", "SUPERSEDED", "EXPIRED", "EXECUTED", "CANCELLED"]),
+    deadline: isoDateSchema,
+    closedAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/** One confirmation: the server-computed total is authoritative. */
+export const confirmationDtoSchema = z
+  .object({
+    id: uuidSchema,
+    participationId: uuidSchema,
+    groupId: uuidSchema,
+    roundId: uuidSchema,
+    offerVersionId: uuidSchema,
+    quantity: z.number().int(),
+    totalMinor: moneyMinorSchema,
+    currency: z.literal("EGP"),
+    state: z.enum(["CONFIRMED", "INVALIDATED"]),
+    confirmedAt: isoDateSchema,
+  })
+  .strict();
+
+/** The recorded external order (execute). No automatic purchase call
+ *  is ever made — this row only records that the organizer placed the
+ *  order externally. */
+export const executionOrderDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    offerVersionId: uuidSchema,
+    roundId: uuidSchema,
+    externalReference: z.string().nullable(),
+    quantityTotal: z.number().int(),
+    totalMinor: moneyMinorSchema,
+    currency: z.literal("EGP"),
+    itemCount: z.number().int(),
+    executedAt: isoDateSchema,
+  })
+  .strict();
+
+/** Confirmation status for one group: the open round (if any) plus the
+ *  confirmed-vs-reserved split. Served to the organizer dashboard and
+ *  to a participant for their own confirmation step. */
+export const confirmationStatusDtoSchema = z
+  .object({
+    groupId: uuidSchema,
+    lifecycle: z.string(),
+    round: confirmationRoundDtoSchema.nullable(),
+    confirmedUnits: z.number().int(),
+    confirmedParticipants: z.number().int(),
+    reservedUnits: z.number().int(),
+    minUnits: z.number().int(),
+  })
+  .strict();
+
+/** Start fulfillment: empty body (Technical Design §5: {}).
+ *  ORDERED → FULFILLING. */
+export const startFulfillmentSchema = z.object({}).strict();
+
+/** Report delivery of an item: empty body (Technical Design §5: {}).
+ *  A report is not proof of receipt. */
+export const reportDeliverySchema = z.object({}).strict();
+
+/** Confirm own receipt: empty body (Technical Design §5: {}). Allowed
+ *  even while the group is suspended. */
+export const receiveItemSchema = z.object({}).strict();
+
+/** Report an issue on own item (Technical Design §5: issueCode,
+ *  details?). No issue-code enum exists in the source docs and
+ *  fulfillment_items.issue_code is free text, so issueCode is plain
+ *  text (max 200, no HTML) — not an invented enum. */
+export const reportIssueSchema = z
+  .object({
+    issueCode: plainText(200).refine((v) => v.trim().length >= 1, "issueCode is required"),
+    details: plainText(1000).optional(),
+  })
+  .strict();
+
+/** Record own item outcome (Technical Design §5: outcome
+ *  RECEIVED/FAILED, reason?). No forced receipt. */
+export const resolveIssueSchema = z
+  .object({
+    outcome: z.enum(["RECEIVED", "FAILED"]),
+    reason: plainText(500).optional(),
+  })
+  .strict();
+
+/** Report an external payment (Technical Design §5: amountMinor, kind,
+ *  referenceNote?). Amount is bounded by moneyMinorSchema; kind is the
+ *  payment_report_kind enum. Not bank verification. */
+export const createPaymentReportSchema = z
+  .object({
+    amountMinor: moneyMinorSchema,
+    kind: z.enum(["PAYMENT_REPORTED", "REFUND_REPORTED"]),
+    referenceNote: plainText(500).optional(),
+  })
+  .strict();
+
+/** Organizer acknowledges a payment report: empty body (Technical
+ *  Design §5: {}). Acknowledgment is not supplier/bank verification. */
+export const acknowledgePaymentReportSchema = z.object({}).strict();
+
+/** Dispute a payment report (Technical Design §5: reasonCode). No
+ *  dispute reason-code enum exists in the source docs, so reasonCode
+ *  is plain text (max 200, no HTML) — not an invented enum. Actor:
+ *  participant only per the manifest; see docs/CONTRADICTIONS.md C15. */
+export const disputePaymentReportSchema = z
+  .object({
+    reasonCode: plainText(200).refine((v) => v.trim().length >= 1, "reasonCode is required"),
+  })
+  .strict();
+
+/** Resolve a disputed report (Technical Design §5 text: resolution
+ *  ACKNOWLEDGED/VOIDED requires a reason, appropriate role, and no
+ *  funds movement). */
+export const resolvePaymentReportSchema = z
+  .object({
+    outcome: z.enum(["ACKNOWLEDGED", "VOIDED"]),
+    reason: plainText(500),
+  })
+  .strict();
+
+/* ------------------------------------------- B02 notification contracts */
+
+/** Cursor-pagination query shared by the B02 list endpoints
+ *  (notifications, invitation list). Limit follows Technical Design §4:
+ *  default 20, max 50 (enforced by src/shared/pagination.ts). */
+export const cursorListQuerySchema = z
+  .object({
+    cursor: z.string().max(500).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
+/** One notification as its owner sees it. Title/body/deepLink are
+ *  safe-only: never sensitive data, never PII beyond what the
+ *  recipient already sees. */
+export const notificationDtoSchema = z
+  .object({
+    id: uuidSchema,
+    eventType: z.string(),
+    groupId: uuidSchema.nullable(),
+    participationId: uuidSchema.nullable(),
+    title: z.string(),
+    body: z.string(),
+    deepLink: z.string().nullable(),
+    readAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/** Mark one notification read: empty body. */
+export const markNotificationReadSchema = z.object({}).strict();
+
+/** Web Push subscription (VAPID). The endpoint is the push-service URL;
+ *  p256dh/auth are base64url key material. No sensitive data is ever
+ *  stored here — only the keys needed to address the subscription. */
+export const createPushSubscriptionSchema = z
+  .object({
+    endpoint: z.string().url().max(2000),
+    p256dh: z
+      .string()
+      .min(10)
+      .max(500)
+      .regex(/^[A-Za-z0-9_-]+={0,2}$/, "p256dh must be base64url"),
+    auth: z
+      .string()
+      .min(10)
+      .max(500)
+      .regex(/^[A-Za-z0-9_-]+={0,2}$/, "auth must be base64url"),
+  })
+  .strict();
+
+/* ----------------------------------------- B02 invitation-list contract */
+
+/** One invitation row as the organizer list returns it — metadata ONLY.
+ *  The token is never revealed (stored as a SHA-256 hash, returned once
+ *  at creation). */
+export const invitationListItemDtoSchema = z
+  .object({
+    id: uuidSchema,
+    groupId: uuidSchema,
+    expiresAt: isoDateSchema,
+    revokedAt: isoDateSchema.nullable(),
+    createdAt: isoDateSchema,
+  })
+  .strict();
+
+/* ----------------------------------------- B02 founder-console contracts */
+
+/** One cohort row of the founder-console conversion metrics. `cohort`
+ *  is a YYYY-MM creation-cohort label. Counts only — no PII, no
+ *  per-user data. */
+export const founderConsoleCohortMetricSchema = z
+  .object({
+    cohort: z.string(),
+    groupsPublished: z.number().int(),
+    reservations: z.number().int(),
+    confirmations: z.number().int(),
+    ordersExecuted: z.number().int(),
+    groupsCompleted: z.number().int(),
+  })
+  .strict();
+
+/** Founder console summary (B02): published groups, reservations, final
+ *  confirmations, executed orders, completed purchases, groups requiring
+ *  attention, open reports, overdue fulfillment, and cohort-based
+ *  conversion metrics. Counts only — no PII. */
+export const founderConsoleSummaryDtoSchema = z
+  .object({
+    publishedGroups: z.number().int(),
+    reservations: z.number().int(),
+    finalConfirmations: z.number().int(),
+    executedOrders: z.number().int(),
+    completedPurchases: z.number().int(),
+    groupsRequiringAttention: z.number().int(),
+    openReports: z.number().int(),
+    overdueFulfillment: z.number().int(),
+    conversionByCohort: z.array(founderConsoleCohortMetricSchema),
+  })
+  .strict();
+
 /** Response DTOs (role-scoped; public DTOs never carry secrets or contacts). */
 export const publicGroupDtoSchema = z
   .object({
@@ -300,6 +634,8 @@ export const publicGroupDtoSchema = z
     description: z.string().optional(),
     pricingKind: z.enum(["FINAL", "ESTIMATE", "UNKNOWN"]),
     unitPriceMinor: moneyMinorSchema.nullable(),
+    extraPerUnitMinor: moneyMinorSchema,
+    extraPerParticipantMinor: moneyMinorSchema,
     /** Reference (single-buyer) unit price, when the organizer gave one.
      *  Savings are shown ONLY when this is a valid price above the group
      *  price — never a fabricated discount. */
@@ -315,6 +651,13 @@ export const publicGroupDtoSchema = z
     paymentPolicy: z.string(),
     fulfillmentPolicy: z.string(),
     supplierAcceptanceSource: z.string().optional(),
+    /** Commercial terms of the current offer, verbatim from the
+     *  organizer — public-safe (they are part of the offer every
+     *  guest must see before joining). Guests see them in the join
+     *  card BEFORE login; the signed-in form confirms against the
+     *  same text. Null when the organizer set none — never invented. */
+    deliveryTerms: z.string().nullable(),
+    cancellationTerms: z.string().nullable(),
   })
   .strict();
 
@@ -432,6 +775,59 @@ export const participationDtoSchema = z
   })
   .strict();
 
+/* --------------------------- B02 repair: role-scoped group views -------
+ * One shared access module (src/modules/groups/access.ts) decides which
+ * view an actor gets for a group; the page /g/[slug] and
+ * GET /api/v1/groups/:id both serve these DTOs. No payment instructions,
+ * member identities, or private contact appear in ANY of them — payment
+ * instructions live only behind their own authorized endpoint. */
+
+/** Minimal shape served to a pending applicant — only their own status.
+ *  No title, no offer, no member data, no payment instructions. */
+export const minimalGroupDetailSchema = z
+  .object({
+    id: uuidSchema,
+    slug: z.string(),
+    lifecycle: z.string(),
+    moderation: z.string(),
+    myParticipationState: z.string().nullable(),
+  })
+  .strict();
+
+/** Authorized detail for the owner / an approved member: the full group
+ *  detail plus the viewer's role and their OWN participation (null when
+ *  they hold none — e.g. the owner). `role` is what makes the owner and
+ *  member projections distinct; the page renders owner extras (organizer
+ *  dashboard link) only for OWNER. */
+export const authorizedGroupDetailDtoSchema = groupDetailDtoSchema
+  .extend({
+    role: z.enum(["OWNER", "PARTICIPANT"]),
+    myParticipation: participationDtoSchema.nullable(),
+  })
+  .strict();
+
+/** Public projection, as served on /g/[slug] and GET /api/v1/groups/:id
+ *  to a viewer who is not the owner / an approved member: the public
+ *  DTO plus the viewer's OWN participation when signed in (null for
+ *  guests and for viewers with no reservation). */
+export const publicGroupViewDtoSchema = publicGroupDtoSchema
+  .extend({
+    myParticipation: participationDtoSchema.nullable(),
+  })
+  .strict();
+
+/** Any role-scoped group view GET /api/v1/groups/:id may return. */
+export const groupViewDtoSchema = z.union([
+  publicGroupViewDtoSchema,
+  authorizedGroupDetailDtoSchema,
+  minimalGroupDetailSchema,
+]);
+
+export type MinimalGroupDetail = z.infer<typeof minimalGroupDetailSchema>;
+export type AuthorizedGroupDetailDto = z.infer<typeof authorizedGroupDetailDtoSchema>;
+export type PublicGroupViewDto = z.infer<typeof publicGroupViewDtoSchema>;
+export type GroupViewDto = z.infer<typeof groupViewDtoSchema>;
+
 /** One row of the participant's own reservation list (/my-reservations).
  *  Carries the group's current offer version id alongside the accepted
  *  one so the UI can tell "a new offer needs your acceptance" without
@@ -512,5 +908,11 @@ export const analyticsSummaryDtoSchema = z
     reportsCreated: z.number().int(),
     groupsSuspended: z.number().int(),
     thresholdReached: z.number().int(),
+    /** Frictionless-auth funnel (B02 closure §8, C21): raw event counts, no per-user data. */
+    funnelGroupViews: z.number().int(),
+    funnelJoinIntents: z.number().int(),
+    funnelAuthStarted: z.number().int(),
+    funnelAuthCompleted: z.number().int(),
+    funnelReservationsCompleted: z.number().int(),
   })
   .strict();

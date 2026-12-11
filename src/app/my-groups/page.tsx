@@ -113,11 +113,11 @@ export default async function MyGroupsPage() {
                   <ul className="mt-2 space-y-1 text-sm font-bold text-warning">
                     {e.pending > 0 ? <li>بانتظار موافقتك: {e.pending} طلب انضمام</li> : null}
                     {e.waitlisted > 0 ? <li>في قائمة الانتظار: {e.waitlisted} مشارك</li> : null}
-                    {e.expiringSoon ? <li>ينتهي التجميع قريبًا: {formatDate(g.collectionDeadline)}</li> : null}
+                    {e.expiringSoon ? <li>ينتهي التجميع قريبًا: {formatDate(g.collectionDeadline)} (بتوقيت القاهرة)</li> : null}
                   </ul>
                 ) : null}
                 <p className="mt-2 text-sm text-muted">
-                  {g.reservedUnits} من {g.minUnits} وحدة — ينتهي {formatDate(g.collectionDeadline)}
+                  {g.reservedUnits} من {g.minUnits} وحدة — ينتهي {formatDate(g.collectionDeadline)} (بتوقيت القاهرة)
                 </p>
                 {g.myParticipationState ? (
                   <p className="mt-2">

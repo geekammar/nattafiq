@@ -186,13 +186,48 @@ describe("B01 command schemas", () => {
     ).toBe(true);
   });
 
+  it("redeem rejects truncated and wrong-alphabet tokens (exact 43-char base64url)", () => {
+    // Journey B regression: a token copied incompletely (32–42 chars)
+    // used to pass the old min(32) rule and collapse into the neutral
+    // NOT_FOUND, hiding the real cause. Anything but exactly 43
+    // base64url chars is now a schema failure (VALIDATION at the API
+    // boundary), so the UI can tell the user to copy the full link.
+    for (const len of [32, 40, 42]) {
+      expect(
+        redeemInvitationSchema.safeParse({ token: "a".repeat(len), quantity: 1 }).success,
+      ).toBe(false);
+    }
+    expect(
+      redeemInvitationSchema.safeParse({ token: "a".repeat(44), quantity: 1 }).success,
+    ).toBe(false);
+    // 43 chars but outside the base64url alphabet ("+" is base64, not base64url).
+    expect(
+      redeemInvitationSchema.safeParse({ token: "a".repeat(42) + "+", quantity: 1 }).success,
+    ).toBe(false);
+    // 43 chars with the base64url extras "-" and "_" passes the schema;
+    // its validity is then decided by the hash lookup (NOT_FOUND).
+    expect(
+      redeemInvitationSchema.safeParse({ token: "a".repeat(41) + "-_", quantity: 1 }).success,
+    ).toBe(true);
+  });
+
   it("quantity and accept-offer schemas enforce the current offer + terms", () => {
     expect(
-      quantityPatchSchema.safeParse({ quantity: 0, offerVersionId: UUID }).success,
+      quantityPatchSchema.safeParse({ quantity: 0, offerVersionId: UUID, amendmentConsent: true })
+        .success,
     ).toBe(false);
+    // ADR-004: a valid amendment carries explicit consent.
+    expect(
+      quantityPatchSchema.safeParse({ quantity: 2, offerVersionId: UUID, amendmentConsent: true })
+        .success,
+    ).toBe(true);
     expect(
       quantityPatchSchema.safeParse({ quantity: 2, offerVersionId: UUID }).success,
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      quantityPatchSchema.safeParse({ quantity: 2, offerVersionId: UUID, amendmentConsent: false })
+        .success,
+    ).toBe(false);
     expect(
       acceptOfferSchema.safeParse({ offerVersionId: UUID, acceptedTerms: false }).success,
     ).toBe(false);

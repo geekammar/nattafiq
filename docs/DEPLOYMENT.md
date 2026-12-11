@@ -244,6 +244,25 @@ it to protect the quota.
   role (see `docs/ADR-001-vercel-deployment.md` and
   `.github/workflows/staging-migrate.yml`).
 
+## 7a. PWA assets — no deployment change
+
+- The service worker (`public/sw.js`), the manifest
+  (`public/manifest.webmanifest`), the PWA icons (`public/icons/`) and
+  the offline page (`src/app/offline/`) are ordinary static/app assets:
+  they ship with the normal build and need no deployment change, no new
+  Vercel project, no domain, and no environment variable.
+- The `[deploy]` gate is unaffected: PWA commits are `[vercel skip]`
+  intermediates like any other workstream commit; only a `[deploy]`
+  commit builds.
+- `/sw.js` is served with `Cache-Control: no-cache` (see
+  `next.config.ts`) so worker updates always revalidate; the worker
+  itself never caches commercial or private content (policy:
+  `docs/PWA-SECURITY.md`).
+- The worker registers only in production builds. The CI e2e-c job
+  runs a dev server, so it must set `NEXT_PUBLIC_PWA_DEV_SW=true`
+  for the service-worker e2e tests (otherwise they fail loudly naming
+  the flag — by design, never vacuously green).
+
 ## 8. Founder decision (not a requirement)
 
 A **GitHub personal access token with `contents:write`** would enable

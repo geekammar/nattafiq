@@ -1,9 +1,12 @@
 /**
  * Groups service — B01 commerce core (workstream A).
  *
- * Owns: group creation / draft / publish / cancel, the public slug read,
- * authorized detail, my-groups, invitations, expiry, and the shared
- * row-loading / DTO helpers the offers and participation services use.
+ * Owns: group creation / draft / publish / cancel, my-groups,
+ * invitations, expiry, and the write path. The READ path — row loading,
+ * DTO building, and the membership-aware access decision shared by the
+ * /g/[slug] page and GET /api/v1/groups/:id — lives in ./access.ts
+ * (B02 repair, workstream 4); this module re-exports its helpers so
+ * existing import sites keep working.
  *
  * Rules enforced here (see docs/API_CONTRACTS.md, docs/CONTRADICTIONS.md):
  *  - Every sensitive write locks the group row FIRST (withGroupLock),
@@ -29,28 +32,58 @@ import {
   groupDetailDtoSchema,
   invitationCreatedDtoSchema,
   myGroupSummarySchema,
-  offerDtoSchema,
   offerPayloadSchema,
-  participationDtoSchema,
-  publicGroupDtoSchema,
-  rosterItemSchema,
   type createGroupSchema,
   type draftPatchSchema,
+  type MinimalGroupDetail,
   type redeemInvitationSchema,
 } from "@/shared/contracts";
 
 /** DTO types are z.infer of the contract schemas (the single source of
  *  truth). Services validate every outgoing DTO by parsing it through
  *  its schema before returning. */
-export type GroupDetailDto = z.infer<typeof groupDetailDtoSchema>;
 export type InvitationCreatedDto = z.infer<typeof invitationCreatedDtoSchema>;
 export type MyGroupSummary = z.infer<typeof myGroupSummarySchema>;
-export type OfferDto = z.infer<typeof offerDtoSchema>;
-export type PublicGroupDto = z.infer<typeof publicGroupDtoSchema>;
-export type ParticipationDto = z.infer<typeof participationDtoSchema>;
-export type RosterItem = z.infer<typeof rosterItemSchema>;
+export type { MinimalGroupDetail };
+/** Read-path row types, DTO types, and helpers live in ./access.ts and
+ *  are re-exported here so the offers / participation / commitment /
+ *  fulfillment / payment services keep importing them from this module. */
+export type {
+  GroupDetailDto,
+  GroupRow,
+  OfferDto,
+  OfferRow,
+  ParticipationDto,
+  PublicGroupDto,
+  RosterItem,
+  SupplierRow,
+};
+export {
+  buildGroupDetail,
+  fetchCurrentOffer,
+  fetchGroupRow,
+  fetchOfferRow,
+  offerDtoFromRow,
+  reservedParticipantCount,
+  reservedUnits,
+} from "./access";
+import {
+  buildGroupDetail,
+  fetchCurrentOffer,
+  fetchGroupRow,
+  getGroupViewById,
+  getPublicGroupProjection,
+  offerDtoFromRow,
+  type GroupDetailDto,
+  type GroupRow,
+  type OfferDto,
+  type OfferRow,
+  type ParticipationDto,
+  type PublicGroupDto,
+  type RosterItem,
+  type SupplierRow,
+} from "./access";
 import { ApiError } from "@/shared/errors";
-import { minorToString } from "@/shared/money";
 import { validatePublication } from "@/shared/policy";
 import { effectiveLifecycle, type GroupLifecycle } from "@/shared/transitions";
 import { encodeCursor, type PageParams } from "@/shared/pagination";
@@ -65,59 +98,10 @@ import { pseudonymousActorId, writeAudit, writeProductEvent } from "@/infra/audi
 import { checkRateLimit, RATE_LIMITS } from "@/infra/rate-limit";
 import { encryptContact, isContactKeyConfigured } from "@/infra/crypto/contacts";
 import { requireVerifiedActor, type Actor } from "@/infra/auth/adapter";
+import { notifyGroupMembersInTx } from "@/modules/notifications/service";
+import { groupDeepLink } from "@/modules/notifications/index";
 
 /* ------------------------------------------------------------ row types */
-
-export interface GroupRow {
-  id: string;
-  owner_id: string;
-  public_slug: string;
-  intent: string;
-  visibility: string;
-  payment_policy: string;
-  fulfillment_policy: string;
-  product_kind: string;
-  lifecycle: string;
-  moderation: string;
-  min_units: number;
-  max_units: number | null;
-  current_offer_version_id: string | null;
-  collection_deadline: Date;
-  confirmation_deadline: Date | null;
-  fulfillment_due_at: Date | null;
-  revision: number;
-  created_at: Date;
-  updated_at: Date;
-}
-
-export interface OfferRow {
-  id: string;
-  group_id: string;
-  version_no: number;
-  title: string;
-  description: string | null;
-  unit_label: string;
-  currency: string;
-  pricing_kind: string;
-  unit_price_minor: bigint | null;
-  reference_price_minor: bigint | null;
-  extra_per_unit_minor: bigint;
-  extra_per_participant_minor: bigint;
-  supplier_reference_id: string | null;
-  supplier_snapshot: { name?: string; publicReferenceUrl?: string } | null;
-  supplier_acceptance_source: string | null;
-  supplier_acceptance_at: Date | null;
-  delivery_terms: string | null;
-  cancellation_terms: string | null;
-  created_at: Date;
-}
-
-export interface SupplierRow {
-  id: string;
-  group_id: string;
-  name: string;
-  public_reference_url: string | null;
-}
 
 export interface ParticipationRow {
   id: string;
@@ -132,22 +116,11 @@ export interface ParticipationRow {
   updated_at: Date;
 }
 
-/** Minimal shape served to a pending applicant — nothing else. */
-export interface MinimalGroupDetail {
-  id: string;
-  slug: string;
-  lifecycle: string;
-  moderation: string;
-  myParticipationState: string | null;
-}
 
 type CreateGroupBody = z.infer<typeof createGroupSchema>;
 type DraftPatchBody = z.infer<typeof draftPatchSchema>;
 type RedeemInvitationBody = z.infer<typeof redeemInvitationSchema>;
 type OfferPayload = z.infer<typeof offerPayloadSchema>;
-
-const GROUP_COLUMNS =
-  "id, owner_id, public_slug, intent, visibility, payment_policy, fulfillment_policy, product_kind, lifecycle, moderation, min_units, max_units, current_offer_version_id, collection_deadline, confirmation_deadline, fulfillment_due_at, revision, created_at, updated_at";
 
 const OFFER_COLUMNS =
   "id, group_id, version_no, title, description, unit_label, currency, pricing_kind, unit_price_minor, reference_price_minor, extra_per_unit_minor, extra_per_participant_minor, supplier_reference_id, supplier_snapshot, supplier_acceptance_source, supplier_acceptance_at, delivery_terms, cancellation_terms, created_at";
@@ -168,149 +141,6 @@ export async function withGroupLockChecked<T>(
     }
     throw err;
   }
-}
-
-export async function fetchGroupRow(
-  client: PoolClient,
-  groupId: string,
-): Promise<GroupRow | null> {
-  const res = await client.query<GroupRow>(
-    `SELECT ${GROUP_COLUMNS} FROM groups WHERE id = $1`,
-    [groupId],
-  );
-  return res.rows[0] ?? null;
-}
-
-export async function fetchOfferRow(
-  client: PoolClient,
-  offerId: string,
-): Promise<OfferRow | null> {
-  const res = await client.query<OfferRow>(
-    `SELECT ${OFFER_COLUMNS} FROM offer_versions WHERE id = $1`,
-    [offerId],
-  );
-  return res.rows[0] ?? null;
-}
-
-export async function fetchCurrentOffer(
-  client: PoolClient,
-  group: GroupRow,
-): Promise<{ offer: OfferRow | null; supplier: SupplierRow | null }> {
-  if (!group.current_offer_version_id) return { offer: null, supplier: null };
-  const offer = await fetchOfferRow(client, group.current_offer_version_id);
-  if (!offer) return { offer: null, supplier: null };
-  let supplier: SupplierRow | null = null;
-  if (offer.supplier_reference_id) {
-    const res = await client.query<SupplierRow>(
-      `SELECT id, group_id, name, public_reference_url FROM supplier_references WHERE id = $1`,
-      [offer.supplier_reference_id],
-    );
-    supplier = res.rows[0] ?? null;
-  }
-  return { offer, supplier };
-}
-
-export function offerDtoFromRow(offer: OfferRow, supplier: SupplierRow | null): OfferDto {
-  const snapshot = offer.supplier_snapshot;
-  return offerDtoSchema.parse({
-    id: offer.id,
-    versionNo: offer.version_no,
-    title: offer.title,
-    description: offer.description,
-    unitLabel: offer.unit_label,
-    pricingKind: offer.pricing_kind,
-    currency: "EGP",
-    unitPriceMinor: offer.unit_price_minor === null ? null : minorToString(offer.unit_price_minor),
-    referencePriceMinor:
-      offer.reference_price_minor === null ? null : minorToString(offer.reference_price_minor),
-    extraPerUnitMinor: minorToString(offer.extra_per_unit_minor),
-    extraPerParticipantMinor: minorToString(offer.extra_per_participant_minor),
-    supplierName: supplier?.name ?? snapshot?.name ?? null,
-    supplierReferenceUrl: supplier?.public_reference_url ?? snapshot?.publicReferenceUrl ?? null,
-    supplierAcceptanceSource: offer.supplier_acceptance_source,
-    supplierAcceptanceAt: offer.supplier_acceptance_at?.toISOString() ?? null,
-    deliveryTerms: offer.delivery_terms,
-    cancellationTerms: offer.cancellation_terms,
-    createdAt: offer.created_at.toISOString(),
-  });
-}
-
-/** SUM(quantity) over RESERVED/CONFIRMED participations whose acceptance
- *  is the current offer version. Interest / waitlist / pending never count. */
-export async function reservedUnits(
-  client: PoolClient,
-  groupId: string,
-  currentOfferVersionId: string | null,
-): Promise<number> {
-  if (!currentOfferVersionId) return 0;
-  const res = await client.query<{ total: string }>(
-    `SELECT COALESCE(SUM(quantity), 0) AS total FROM participations
-      WHERE group_id = $1 AND state IN ('RESERVED', 'CONFIRMED')
-        AND accepted_offer_version_id = $2`,
-    [groupId, currentOfferVersionId],
-  );
-  return Number(res.rows[0].total);
-}
-
-/** Distinct participants holding a reservation (units != people). */
-export async function reservedParticipantCount(
-  client: PoolClient,
-  groupId: string,
-  currentOfferVersionId: string | null,
-): Promise<number> {
-  if (!currentOfferVersionId) return 0;
-  const res = await client.query<{ n: string }>(
-    `SELECT COUNT(DISTINCT user_id) AS n FROM participations
-      WHERE group_id = $1 AND state IN ('RESERVED', 'CONFIRMED')
-        AND accepted_offer_version_id = $2`,
-    [groupId, currentOfferVersionId],
-  );
-  return Number(res.rows[0].n);
-}
-
-/** Authorized group detail DTO. `now` drives effectiveLifecycle() —
- *  reads derive expiry and never write. */
-export async function buildGroupDetail(
-  client: PoolClient,
-  group: GroupRow,
-  now: Date,
-): Promise<GroupDetailDto> {
-  const { offer, supplier } = await fetchCurrentOffer(client, group);
-  const reserved = await reservedUnits(client, group.id, group.current_offer_version_id);
-  const participantCount = await reservedParticipantCount(
-    client,
-    group.id,
-    group.current_offer_version_id,
-  );
-  return groupDetailDtoSchema.parse({
-    id: group.id,
-    slug: group.public_slug,
-    ownerId: group.owner_id,
-    intent: group.intent,
-    visibility: group.visibility,
-    paymentPolicy: group.payment_policy,
-    fulfillmentPolicy: group.fulfillment_policy,
-    productKind: group.product_kind,
-    lifecycle: effectiveLifecycle(
-      group.lifecycle as GroupLifecycle,
-      group.collection_deadline,
-      group.confirmation_deadline,
-      now,
-    ),
-    moderation: group.moderation,
-    minUnits: group.min_units,
-    maxUnits: group.max_units,
-    reservedUnits: reserved,
-    participantCount,
-    currentOfferVersionId: group.current_offer_version_id,
-    currentOffer: offer ? offerDtoFromRow(offer, supplier) : null,
-    collectionDeadline: group.collection_deadline.toISOString(),
-    confirmationDeadline: group.confirmation_deadline?.toISOString() ?? null,
-    fulfillmentDueAt: group.fulfillment_due_at?.toISOString() ?? null,
-    revision: group.revision,
-    createdAt: group.created_at.toISOString(),
-    updatedAt: group.updated_at.toISOString(),
-  });
 }
 
 export function requireOwner(group: GroupRow, actor: Actor): void {
@@ -452,11 +282,109 @@ export function generatePublicSlug(): string {
 
 /* ------------------------------------------------------------- expiry */
 
+/** One confirmation round row (B02). The partial unique index
+ *  `confirmation_rounds_one_open_per_group` guarantees at most one
+ *  OPEN round per group. */
+export interface RoundRow {
+  id: string;
+  group_id: string;
+  offer_version_id: string;
+  status: string;
+  deadline: Date;
+  opened_by: string;
+  closed_at: Date | null;
+  created_at: Date;
+}
+
+const ROUND_COLUMNS =
+  "id, group_id, offer_version_id, status, deadline, opened_by, closed_at, created_at";
+
+/** The group's OPEN round, if any. Callers hold the group lock first
+ *  (ordered access: group → participation → round → records). */
+export async function fetchOpenRound(
+  client: PoolClient,
+  groupId: string,
+): Promise<RoundRow | null> {
+  const res = await client.query<RoundRow>(
+    `SELECT ${ROUND_COLUMNS} FROM confirmation_rounds
+      WHERE group_id = $1 AND status = 'OPEN' ORDER BY created_at DESC LIMIT 1`,
+    [groupId],
+  );
+  return res.rows[0] ?? null;
+}
+
+export async function fetchRoundRow(
+  client: PoolClient,
+  roundId: string,
+): Promise<RoundRow | null> {
+  const res = await client.query<RoundRow>(
+    `SELECT ${ROUND_COLUMNS} FROM confirmation_rounds WHERE id = $1`,
+    [roundId],
+  );
+  return res.rows[0] ?? null;
+}
+
+/**
+ * Close an OPEN round and invalidate every live confirmation in it.
+ * History is preserved: confirmations are never deleted, only stamped
+ * with invalidated_at. The caller owns the participation-state moves
+ * that go with the close (CONFIRMED → RESERVED on expiry/reopen,
+ * → ORDERED/NOT_SELECTED on execution).
+ */
+export async function invalidateRound(
+  client: PoolClient,
+  roundId: string,
+  newStatus: "SUPERSEDED" | "EXPIRED" | "EXECUTED" | "CANCELLED",
+  now: Date,
+): Promise<void> {
+  await client.query(
+    `UPDATE confirmation_rounds SET status = $2, closed_at = $3 WHERE id = $1 AND status = 'OPEN'`,
+    [roundId, newStatus, now],
+  );
+  await client.query(
+    `UPDATE confirmations SET invalidated_at = $2
+      WHERE round_id = $1 AND invalidated_at IS NULL`,
+    [roundId, now],
+  );
+}
+
+/** SUM(quantity) over CONFIRMED participations whose acceptance is the
+ *  current offer version and whose confirmation in the given round is
+ *  still live. Reserved units are counted separately (see
+ *  reservedUnits) — the two numbers must never be merged. */
+export async function confirmedUnits(
+  client: PoolClient,
+  groupId: string,
+  roundId: string,
+  currentOfferVersionId: string | null,
+): Promise<number> {
+  if (!currentOfferVersionId) return 0;
+  const res = await client.query<{ total: string }>(
+    `SELECT COALESCE(SUM(p.quantity), 0) AS total
+       FROM participations p
+       JOIN confirmations c
+         ON c.participation_id = p.id AND c.round_id = $2 AND c.invalidated_at IS NULL
+      WHERE p.group_id = $1 AND p.state = 'CONFIRMED'
+        AND p.accepted_offer_version_id = $3`,
+    [groupId, roundId, currentOfferVersionId],
+  );
+  return Number(res.rows[0].total);
+}
+
 /**
  * Lazily persist expiry for a group whose deadline passed. Runs in its
  * OWN committed transaction, BEFORE the main command transaction.
  * Non-terminal participations move to EXPIRED; returns true when the
  * group transitioned. Missing groups return false.
+ *
+ * B02 (workstream A): a CONFIRMING group whose round deadline passed
+ * but whose collection deadline has NOT passed does not expire — the
+ * round expires and the group returns to COLLECTING (Database Design
+ * §4: CONFIRMING → COLLECTING on round expiry), CONFIRMED → RESERVED,
+ * live confirmations invalidated (history preserved). Only when the
+ * collection deadline itself passed does the group become EXPIRED —
+ * and then the open round is closed as EXPIRED, its confirmations
+ * invalidated, and CONFIRMED participations expire with the rest.
  */
 export async function expireGroupIfDue(groupId: string): Promise<boolean> {
   try {
@@ -472,13 +400,43 @@ export async function expireGroupIfDue(groupId: string): Promise<boolean> {
       }
       const group = await fetchGroupRow(client, groupId);
       if (!group) return false;
+      // The open round's deadline is authoritative for a CONFIRMING
+      // group (groups.confirmation_deadline mirrors it, but the round
+      // row is the source of truth — a direct edit of one must not
+      // leave the other able to resurrect an expired round).
+      const round =
+        group.lifecycle === "CONFIRMING" ? await fetchOpenRound(client, groupId) : null;
       const effective = effectiveLifecycle(
         group.lifecycle as GroupLifecycle,
         group.collection_deadline,
-        group.confirmation_deadline,
+        round?.deadline ?? group.confirmation_deadline,
         locked.now,
       );
+      // Round expiry without group expiry: CONFIRMING → COLLECTING.
+      if (effective === "COLLECTING" && group.lifecycle === "CONFIRMING") {
+        if (!round) return false;
+        await invalidateRound(client, round.id, "EXPIRED", locked.now);
+        await client.query(
+          `UPDATE participations SET state = 'RESERVED', updated_at = $2
+            WHERE group_id = $1 AND state = 'CONFIRMED'`,
+          [groupId, locked.now],
+        );
+        await client.query(
+          `UPDATE groups SET lifecycle = 'COLLECTING', confirmation_deadline = NULL, updated_at = $2 WHERE id = $1`,
+          [groupId, locked.now],
+        );
+        await writeAudit(client, {
+          groupId,
+          actorId: null,
+          action: "confirmation_round_expired",
+          entityType: "confirmation_round",
+          entityId: round.id,
+          safeAfter: { lifecycle: "COLLECTING", roundStatus: "EXPIRED" },
+        });
+        return true;
+      }
       if (effective !== "EXPIRED" || group.lifecycle === "EXPIRED") return false;
+      if (round) await invalidateRound(client, round.id, "EXPIRED", locked.now);
       await client.query(
         `UPDATE groups SET lifecycle = 'EXPIRED', updated_at = $2 WHERE id = $1`,
         [groupId, locked.now],
@@ -486,7 +444,7 @@ export async function expireGroupIfDue(groupId: string): Promise<boolean> {
       await client.query(
         `UPDATE participations SET state = 'EXPIRED', updated_at = $2
           WHERE group_id = $1
-            AND state IN ('PENDING_APPROVAL', 'INTERESTED', 'RESERVED', 'WAITLISTED')`,
+            AND state IN ('PENDING_APPROVAL', 'INTERESTED', 'RESERVED', 'WAITLISTED', 'CONFIRMED')`,
         [groupId, locked.now],
       );
       await writeAudit(client, {
@@ -660,111 +618,35 @@ export async function createGroup(
 /* ------------------------------------------------------- public / detail */
 
 export async function getPublicGroupBySlug(slug: string): Promise<PublicGroupDto | null> {
-  const pool = getPool();
-  const client = await pool.connect();
-  try {
-    const groupRes = await client.query<GroupRow>(
-      `SELECT ${GROUP_COLUMNS} FROM groups WHERE public_slug = $1`,
-      [slug],
-    );
-    const group = groupRes.rows[0];
-    if (!group) return null;
-    const now = new Date();
-    const effective = effectiveLifecycle(
-      group.lifecycle as GroupLifecycle,
-      group.collection_deadline,
-      group.confirmation_deadline,
-      now,
-    );
-    // Only PUBLIC_LINK + COLLECTING (effective) + ACTIVE is public.
-    // Anything else — private, draft, suspended, expired, cancelled,
-    // unknown slug — is a plain null (the route answers 404).
-    if (group.visibility !== "PUBLIC_LINK" || effective !== "COLLECTING") return null;
-    if (group.moderation !== "ACTIVE") return null;
-    const { offer } = await fetchCurrentOffer(client, group);
-    if (!offer) return null;
-    const reserved = await reservedUnits(client, group.id, group.current_offer_version_id);
-    const participantCount = await reservedParticipantCount(
-      client,
-      group.id,
-      group.current_offer_version_id,
-    );
-    return publicGroupDtoSchema.parse({
-      id: group.id,
-      currentOfferVersionId: group.current_offer_version_id,
-      slug: group.public_slug,
-      title: offer.title,
-      ...(offer.description ? { description: offer.description } : {}),
-      pricingKind: offer.pricing_kind,
-      unitPriceMinor:
-        offer.unit_price_minor === null ? null : minorToString(offer.unit_price_minor),
-      referencePriceMinor:
-        offer.reference_price_minor === null ? null : minorToString(offer.reference_price_minor),
-      currency: "EGP",
-      minUnits: group.min_units,
-      maxUnits: group.max_units,
-      reservedUnits: reserved,
-      participantCount,
-      lifecycle: effective,
-      collectionDeadline: group.collection_deadline.toISOString(),
-      paymentPolicy: group.payment_policy,
-      fulfillmentPolicy: group.fulfillment_policy,
-      ...(offer.supplier_acceptance_source
-        ? { supplierAcceptanceSource: offer.supplier_acceptance_source }
-        : {}),
-    });
-  } finally {
-    client.release();
-  }
+  // B02 repair (workstream 4): the public projection is resolved by the
+  // shared access module — a published public group stays publicly
+  // viewable across COLLECTING, CONFIRMING, ORDERED, FULFILLING and
+  // terminal states (its status is displayed, joining stays closed
+  // outside COLLECTING). Drafts and suspended groups still return null.
+  return getPublicGroupProjection(slug);
 }
 
 export async function getGroupDetail(
   actor: Actor,
   groupId: string,
 ): Promise<GroupDetailDto | MinimalGroupDetail> {
-  const verified = requireVerifiedActor(actor);
-  const actorId = verified.userId as string;
-  const pool = getPool();
-  const client = await pool.connect();
-  try {
-    const group = await fetchGroupRow(client, groupId);
-    if (!group) throw new ApiError("NOT_FOUND", "Group not found");
-    const now = new Date();
-    const isOwner = group.owner_id === actorId;
-    const membershipRes = await client.query<{ status: string }>(
-      `SELECT status FROM group_memberships WHERE group_id = $1 AND user_id = $2`,
-      [groupId, actorId],
-    );
-    const membership = membershipRes.rows[0]?.status ?? null;
-    const participationRes = await client.query<{ state: string }>(
-      `SELECT state FROM participations WHERE group_id = $1 AND user_id = $2`,
-      [groupId, actorId],
-    );
-    const participationState = participationRes.rows[0]?.state ?? null;
-
-    if (isOwner || membership === "APPROVED") {
-      return buildGroupDetail(client, group, now);
-    }
-    if (membership === "PENDING" || participationState === "PENDING_APPROVAL") {
-      // Pending applicants see ONLY their own status — no offer details,
-      // no member data, no payment instructions.
-      return {
-        id: group.id,
-        slug: group.public_slug,
-        lifecycle: effectiveLifecycle(
-          group.lifecycle as GroupLifecycle,
-          group.collection_deadline,
-          group.confirmation_deadline,
-          now,
-        ),
-        moderation: group.moderation,
-        myParticipationState: participationState ?? "PENDING_APPROVAL",
-      };
-    }
-    throw new ApiError("NOT_FOUND", "Group not found");
-  } finally {
-    client.release();
+  // B02 repair (workstream 4): the authorized-detail decision lives in
+  // the shared access module (./access.ts) — the same rules the /g/
+  // page and GET /api/v1/groups/:id use. This wrapper preserves the
+  // historic return shape (full detail for owner / approved member,
+  // minimal shape for a pending applicant, NOT_FOUND otherwise) for the
+  // organizer dashboard and reservation pages that call it directly.
+  const view = await getGroupViewById(groupId, actor);
+  if (view.kind === "owner" || view.kind === "member") {
+    // Strip the view-only fields (role, own participation) back to the
+    // plain detail DTO this function has always returned.
+    const { role: _role, myParticipation: _mine, ...detail } = view.group;
+    void _role;
+    void _mine; // stripped: getGroupDetail returns the plain detail DTO.
+    return groupDetailDtoSchema.parse(detail);
   }
+  if (view.kind === "pending") return view.detail;
+  throw new ApiError("NOT_FOUND", "Group not found");
 }
 
 export async function listMyGroups(
@@ -787,6 +669,13 @@ export async function listMyGroups(
     const limit = params.limit + 1;
     values.push(limit);
     const limitParam = `$${values.length}`;
+    // B02c §5 rule 2 + rule 8: a WITHDRAWN participation no longer
+    // lists the group (its current offer title / lifecycle /
+    // reserved units would be indefinite future-offer access); the
+    // member's own history stays reachable via listMyParticipations.
+    // A DRAFT group lists only for its owner — a participation row in
+    // a draft is inconsistent data (no join path exists while DRAFT)
+    // and must never surface the draft to a non-owner.
     const res = await client.query<{
       id: string;
       public_slug: string;
@@ -805,17 +694,24 @@ export async function listMyGroups(
       `SELECT g.id, g.public_slug, g.owner_id, g.lifecycle, g.moderation, g.min_units,
               g.collection_deadline, g.confirmation_deadline, g.updated_at, g.created_at,
               o.title AS offer_title,
-              (SELECT COALESCE(SUM(p.quantity), 0) FROM participations p
-                WHERE p.group_id = g.id AND p.state IN ('RESERVED', 'CONFIRMED')
-                  AND p.accepted_offer_version_id = g.current_offer_version_id) AS reserved_units,
+              -- B02 final closure (§4): after execution the live
+              -- reservation count reads 0 (participations are ORDERED /
+              -- NOT_SELECTED), so fall back to the frozen executed
+              -- order total — the authoritative historical quantity.
+              (SELECT COALESCE(
+                 NULLIF((SELECT COALESCE(SUM(p.quantity), 0) FROM participations p
+                   WHERE p.group_id = g.id AND p.state IN ('RESERVED', 'CONFIRMED')
+                     AND p.accepted_offer_version_id = g.current_offer_version_id), 0),
+                 (SELECT o2.quantity_total FROM fulfillment_orders o2 WHERE o2.group_id = g.id),
+                 0)) AS reserved_units,
               (SELECT p2.state FROM participations p2
                 WHERE p2.group_id = g.id AND p2.user_id = $1 LIMIT 1) AS my_state
          FROM groups g
          LEFT JOIN offer_versions o ON o.id = g.current_offer_version_id
-        WHERE (g.owner_id = $1 OR EXISTS (
+        WHERE (g.owner_id = $1 OR (g.lifecycle <> 'DRAFT' AND EXISTS (
                 SELECT 1 FROM participations p
                  WHERE p.group_id = g.id AND p.user_id = $1
-                   AND p.state NOT IN ('REJECTED', 'EXPIRED', 'ORDERED', 'NOT_SELECTED', 'CANCELLED')))
+                   AND p.state NOT IN ('REJECTED', 'EXPIRED', 'ORDERED', 'NOT_SELECTED', 'CANCELLED', 'WITHDRAWN'))))
           ${cursorClause}
         ORDER BY g.created_at DESC, g.id DESC
         LIMIT ${limitParam}`,
@@ -1136,6 +1032,18 @@ export async function cancelGroup(
       `UPDATE groups SET lifecycle = 'CANCELLED', revision = revision + 1, updated_at = $2 WHERE id = $1`,
       [groupId, locked.now],
     );
+    // Outbox (same transaction, BEFORE the participation states below
+    // are closed — the fan-out selects on current state): every
+    // non-terminal participant plus the organizer gets one
+    // GROUP_CANCELLED notification. Dedupe key is per user + group.
+    await notifyGroupMembersInTx(client, {
+      groupId,
+      eventType: "GROUP_CANCELLED",
+      entityId: groupId,
+      deepLink: groupDeepLink(group.public_slug),
+      recipientStates: ["PENDING_APPROVAL", "INTERESTED", "RESERVED", "WAITLISTED", "CONFIRMED"],
+      includeOrganizer: true,
+    });
     // Close every non-terminal participation. Memberships are left
     // untouched (a cancelled group keeps its membership history).
     await client.query(
@@ -1331,7 +1239,11 @@ export async function redeemInvitation(
       [groupId, actorId],
     );
     const existing = existingRes.rows[0];
-    if (existing && !["WITHDRAWN", "REJECTED"].includes(existing.state)) {
+    // B02c §5: a CANCELLED participation (e.g. after a membership
+    // revocation) may re-enter through a fresh invitation — revocation
+    // is reversible by re-admission, which is why no separate
+    // membership-suspension state exists (ADR-005).
+    if (existing && !["WITHDRAWN", "REJECTED", "CANCELLED"].includes(existing.state)) {
       throw new ApiError("CONFLICT", "You already have a participation in this group");
     }
 
@@ -1339,7 +1251,8 @@ export async function redeemInvitation(
 
     let participationId: string;
     if (existing) {
-      // Re-join after WITHDRAWN / a fresh invitation after REJECTED:
+      // Re-join after WITHDRAWN / a fresh invitation after REJECTED /
+      // re-admission after a membership revocation (CANCELLED):
       // the same row is reused (UNIQUE(group_id, user_id)).
       participationId = existing.id;
       await client.query(

@@ -128,9 +128,36 @@ describe.runIf(hasDb)("B01 private invitations — failure modes (real PostgreSQ
   });
 
   it("malformed tokens fail the redeem schema (VALIDATION at the API boundary)", async () => {
-    // A token typed/copied incompletely is shorter than 32 chars.
+    // A token typed/copied incompletely is shorter than 43 chars.
     expect(redeemInvitationSchema.safeParse({ token: "short", quantity: 1 }).success).toBe(false);
     expect(redeemInvitationSchema.safeParse({ token: "", quantity: 1 }).success).toBe(false);
+    // Journey B regression: a token truncated to 32–42 chars used to
+    // pass the old min(32) rule and collapse into NOT_FOUND. A real
+    // issued token sliced to 40 chars must now fail the schema, so
+    // the API answers VALIDATION ("copy the full link") instead.
+    const issued = await createInvitation(
+      organizer(),
+      await privateGroup(),
+      {},
+      key(),
+    );
+    expect(issued.token).toHaveLength(43);
+    for (const len of [32, 40, 42]) {
+      expect(
+        redeemInvitationSchema.safeParse({ token: issued.token.slice(0, len), quantity: 1 })
+          .success,
+      ).toBe(false);
+    }
+    // Over-long and wrong-alphabet tokens are malformed too.
+    expect(
+      redeemInvitationSchema.safeParse({ token: `${issued.token}x`, quantity: 1 }).success,
+    ).toBe(false);
+    expect(
+      redeemInvitationSchema.safeParse({
+        token: `${issued.token.slice(0, 42)}+`,
+        quantity: 1,
+      }).success,
+    ).toBe(false);
     // A full-length token passes the schema — its validity is then
     // decided by the hash lookup (NOT_FOUND), never by the schema.
     expect(
@@ -139,6 +166,42 @@ describe.runIf(hasDb)("B01 private invitations — failure modes (real PostgreSQ
     expect(
       redeemInvitationSchema.safeParse({ token: "a".repeat(129), quantity: 1 }).success,
     ).toBe(false);
+  });
+
+  it("one invitation redeems for two independent accounts (multi-use, clipboard value)", async () => {
+    const groupId = await privateGroup();
+    const invitation = await createInvitation(organizer(), groupId, {}, key());
+    expect(invitation.token).toHaveLength(43);
+    // The value the organizer's copy button puts on the clipboard is
+    // the full invite URL; the redeemer pastes it and the token is
+    // the last path segment — the exact 43 chars, nothing truncated.
+    const pastedUrl = `https://staging.example/invite/${invitation.token}`;
+    const pastedToken = new URL(pastedUrl).pathname.split("/").pop();
+    expect(pastedToken).toBe(invitation.token);
+
+    // Two independent eligible accounts redeem the SAME token.
+    const first = await freshActor();
+    const second = await freshActor();
+    const r1 = await redeemInvitation(first, { token: pastedToken!, quantity: 1 }, key());
+    const r2 = await redeemInvitation(second, { token: pastedToken!, quantity: 2 }, key());
+    expect(r1.state).toBe("PENDING_APPROVAL");
+    expect(r2.state).toBe("PENDING_APPROVAL");
+    expect(r2.participationId).not.toBe(r1.participationId);
+
+    // The same account cannot redeem twice with a fresh key — it
+    // already has a participation in this group.
+    await expect(
+      redeemInvitation(first, { token: pastedToken!, quantity: 1 }, key()),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // ...but replaying the same redeem (same account, same
+    // idempotency key) returns the first result instead of failing.
+    const third = await freshActor();
+    const replayKey = key();
+    const once = await redeemInvitation(third, { token: pastedToken!, quantity: 1 }, replayKey);
+    const twice = await redeemInvitation(third, { token: pastedToken!, quantity: 1 }, replayKey);
+    expect(twice.participationId).toBe(once.participationId);
+    expect(twice.state).toBe("PENDING_APPROVAL");
   });
 
   it("unknown, expired and revoked tokens all return the same neutral NOT_FOUND", async () => {

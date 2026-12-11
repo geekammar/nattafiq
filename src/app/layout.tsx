@@ -1,9 +1,17 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
 import { arSA } from "@clerk/localizations";
 import Link from "next/link";
 import AuthHeader from "@/components/auth-header";
+import BottomNav from "@/components/bottom-nav";
+import NotificationBell from "@/components/notification-bell";
+import PwaInstallPrompt from "@/components/pwa-install-prompt";
+import PwaRegister from "@/components/pwa-register";
+import PwaSignOutCleaner, { PwaSignOutWatcher } from "@/components/pwa-signout-cleaner";
 import "./globals.css";
+
+// Brand token primary #0B5ED7 (docs/brand-kit/code/design-tokens.json).
+export const viewport: Viewport = { themeColor: "#0B5ED7" };
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.APP_URL ?? "http://localhost:3000"),
@@ -21,7 +29,10 @@ export const metadata: Metadata = {
     images: [{ url: "/brand/social-card.svg", width: 1200, height: 630, alt: "نتفق — مع بعض، أرخص" }],
   },
   twitter: { card: "summary_large_image", title: "نتفق — مع بعض، أرخص" },
-  icons: { icon: "/brand/favicon.svg", apple: "/brand/app-icon.svg" },
+  // PWA (B02 workstream C): manifest + Apple touch icon (PNG, generated
+  // from the brand asset — see scripts/generate-pwa-icons.mjs).
+  manifest: "/manifest.webmanifest",
+  icons: { icon: "/brand/favicon.svg", apple: "/icons/apple-touch-icon-180.png" },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -57,13 +68,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <a href="#trust" className="rounded-md px-3 py-2 text-sm font-medium text-text hover:text-primary">
               الثقة والأمان
             </a>
+            {hasClerkKey ? <NotificationBell /> : null}
             {hasClerkKey ? <AuthHeader /> : null}
           </nav>
         </div>
       </header>
-      <main id="main">{children}</main>
+      <main id="main" className="pb-20 md:pb-0">
+        {children}
+      </main>
       <footer className="border-t border-border bg-card">
-        <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-6 text-sm text-muted sm:flex-row sm:items-center sm:justify-between">
+        <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 pb-24 pt-6 text-sm text-muted sm:flex-row sm:items-center sm:justify-between md:pb-6">
           <p>نتفق — مع بعض، أرخص. نسخة تجريبية محدودة.</p>
           <nav aria-label="روابط قانونية" className="flex gap-4">
             <a href="/privacy" className="underline-offset-4 hover:text-primary hover:underline">
@@ -75,6 +89,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </nav>
         </div>
       </footer>
+      {/* PWA (B02 workstream C): mobile bottom nav, SW registration +
+          safe update prompt, contextual install UI. The notification
+          bell (B02 workstream D) is mounted in the header above. */}
+      <BottomNav />
+      <PwaRegister />
+      <PwaInstallPrompt />
+      <PwaSignOutCleaner />
+      {hasClerkKey ? <PwaSignOutWatcher /> : null}
     </body>
   );
   return (

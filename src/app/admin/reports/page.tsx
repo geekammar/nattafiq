@@ -16,6 +16,7 @@ import { ApiError } from "@/shared/errors";
 import { AuthNotConfigured, getAuthAdapter } from "@/infra/auth";
 import { requireClerkAdminStepUp } from "@/infra/auth/clerk";
 import { listReports } from "@/modules/trust/service";
+import { formatDate } from "@/components/format";
 import ReviewReportForm from "./review-form";
 
 export const runtime = "nodejs";
@@ -158,7 +159,7 @@ export default async function AdminReportsPage({
               ) : null}
               <p className="text-muted">
                 <time dateTime={report.createdAt}>
-                  {new Date(report.createdAt).toLocaleString("ar-EG")}
+                  {formatDate(report.createdAt)}
                 </time>
                 {report.resolvedAt ? (
                   <>

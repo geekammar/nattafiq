@@ -22,6 +22,20 @@
       "when": 1795955710588,
       "tag": "0003_b01_contacts_and_offer_immutability",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795991386996,
+      "tag": "0004_b02_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795998366294,
+      "tag": "0005_b02_payment_reason_columns",
+      "breakpoints": true
     }
   ]
 }

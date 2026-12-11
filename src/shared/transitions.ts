@@ -119,6 +119,17 @@ export function isGroupTerminal(state: GroupLifecycle): boolean {
  * reads as EXPIRED. Reads NEVER persist this (no writes in GET);
  * commands persist it in a separate committed transaction before
  * rejecting (see expireGroupIfDue in modules/groups).
+ *
+ * B02 correction (workstream A): a CONFIRMING group whose confirmation
+ * (round) deadline passed but whose collection deadline has NOT passed
+ * does NOT expire — the round expired and the group returns to
+ * COLLECTING (Database Design §4: CONFIRMING → COLLECTING on round
+ * expiry, round invalidated). The group expires only once BOTH
+ * deadlines have passed (the later of the two is operative), so a
+ * still-open round past the collection deadline keeps the group
+ * CONFIRMING. In B01 the round could never open, so the only
+ * reachable CONFIRMING case was the draft-set deadline the B01 test
+ * covers — this preserves that behaviour exactly.
  */
 export function effectiveLifecycle(
   lifecycle: GroupLifecycle,
@@ -130,8 +141,13 @@ export function effectiveLifecycle(
     return "EXPIRED";
   }
   if (lifecycle === "CONFIRMING") {
-    const deadline = confirmationDeadline ?? collectionDeadline;
-    if (now.getTime() > deadline.getTime()) return "EXPIRED";
+    const roundDeadline = confirmationDeadline ?? collectionDeadline;
+    if (now.getTime() > collectionDeadline.getTime() && now.getTime() > roundDeadline.getTime()) {
+      return "EXPIRED";
+    }
+    if (confirmationDeadline !== null && now.getTime() > confirmationDeadline.getTime()) {
+      return "COLLECTING";
+    }
   }
   return lifecycle;
 }

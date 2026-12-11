@@ -6,7 +6,7 @@
  */
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 type Channel = "WHATSAPP" | "TELEGRAM" | "COPY" | "SYSTEM_SHARE" | "OTHER";
 
@@ -21,8 +21,21 @@ export default function ShareButtons({
 }) {
   const [copied, setCopied] = useState(false);
   const [shared, setShared] = useState(false);
-
-  const url = typeof window === "undefined" ? `/g/${slug}` : `${window.location.origin}/g/${slug}`;
+  // Hydration (B02 closure): the absolute share URL depends on
+  // window.location.origin, which does not exist during SSR — the old
+  // code rendered the relative `/g/<slug>` on the server and the
+  // absolute URL on the client, so React logged "Hydration failed
+  // because the server rendered text didn't match the client" and
+  // regenerated the whole /g/[slug] tree on the client. The first
+  // render (server AND hydration) now always uses the relative URL;
+  // the absolute origin is applied only in an effect after hydration,
+  // so the two passes are identical. Share/copy handlers run only
+  // after hydration, so they always see the absolute URL.
+  const [absoluteUrl, setAbsoluteUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setAbsoluteUrl(`${window.location.origin}/g/${slug}`);
+  }, [slug]);
+  const url = absoluteUrl ?? `/g/${slug}`;
   const text = `${title} — نتفق: مع بعض، أرخص`;
 
   function recordIntent(channel: Channel) {

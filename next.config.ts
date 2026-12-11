@@ -8,6 +8,18 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        // The service worker script must never be served from an HTTP
+        // cache: a stale sw.js would delay updates indefinitely.
+        source: "/sw.js",
+        headers: [{ key: "Cache-Control", value: "no-cache" }],
+      },
+      {
+        // Explicit manifest content type (Next serves .webmanifest
+        // correctly by default; this pins it).
+        source: "/manifest.webmanifest",
+        headers: [{ key: "Content-Type", value: "application/manifest+json" }],
+      },
+      {
         source: "/:path*",
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },

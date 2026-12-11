@@ -18,8 +18,10 @@ import {
   expireGroupIfDue,
   fetchCurrentOffer,
   fetchGroupRow,
+  fetchOpenRound,
   insertOfferVersion,
   insertSupplierReference,
+  invalidateRound,
   offerDtoFromRow,
   requireOwner,
   withGroupLockChecked,
@@ -29,6 +31,8 @@ import {
 import { canonicalBodyHash, checkIdempotency, recordIdempotency } from "@/infra/idempotency";
 import { writeAudit } from "@/infra/audit";
 import { requireVerifiedActor, type Actor } from "@/infra/auth/adapter";
+import { createNotificationInTx } from "@/modules/notifications/service";
+import { groupDeepLink } from "@/modules/notifications/index";
 
 type NewOfferBody = z.infer<typeof newOfferSchema>;
 
@@ -64,13 +68,19 @@ export async function publishOffer(
       if (offer) return offerDtoFromRow(offer, null);
     }
     checkRevision(group, body.expectedRevision);
-    if (!["DRAFT", "COLLECTING"].includes(group.lifecycle)) {
+    if (!["DRAFT", "COLLECTING", "CONFIRMING"].includes(group.lifecycle)) {
       throw new ApiError("INVALID_STATE", "Offers can only change before execution");
     }
     assertGroupWritable(group, locked.now);
     if (group.intent === "KNOWN_OFFER" && body.offer.pricingKind !== "FINAL") {
       throw new ApiError("POLICY_DISABLED", "A known offer requires a FINAL price");
     }
+    // B02: a material change during CONFIRMING invalidates the open
+    // round (SUPERSEDED) and returns the group to COLLECTING — the
+    // frozen terms no longer exist, so nobody can confirm or execute
+    // against them. The round's confirmations are invalidated with it
+    // (history preserved, invalidated_at set, never deleted).
+    const wasConfirming = group.lifecycle === "CONFIRMING";
 
     const oldOfferVersionId = group.current_offer_version_id;
     let supplierRefId: string | null = null;
@@ -99,10 +109,42 @@ export async function publishOffer(
       [offerRow.id, groupId, locked.now],
     );
 
+    if (wasConfirming) {
+      const round = await fetchOpenRound(client, groupId);
+      if (round) await invalidateRound(client, round.id, "SUPERSEDED", locked.now);
+      await client.query(
+        `UPDATE groups SET lifecycle = 'COLLECTING', confirmation_deadline = NULL, updated_at = $2 WHERE id = $1`,
+        [groupId, locked.now],
+      );
+    }
+
     // Invalidate old acceptances: participants RESERVED/CONFIRMED on the
     // old version return to INTERESTED and must re-accept. WAITLISTED
     // participants stay waitlisted (they never held a reservation).
+    // Capture the affected members FIRST — the UPDATE below clears the
+    // state that identifies them. Their live confirmations (if any —
+    // CONFIRMED rows from an open round) are invalidated first, while
+    // the old acceptance is still identifiable; history is preserved,
+    // never deleted.
+    const affected = oldOfferVersionId
+      ? await client.query<{ user_id: string; id: string }>(
+          `SELECT user_id, id FROM participations
+            WHERE group_id = $1 AND state IN ('RESERVED', 'CONFIRMED')
+              AND accepted_offer_version_id = $2`,
+          [groupId, oldOfferVersionId],
+        )
+      : { rows: [] as Array<{ user_id: string; id: string }> };
     if (oldOfferVersionId) {
+      await client.query(
+        `UPDATE confirmations SET invalidated_at = $2
+          WHERE group_id = $1 AND invalidated_at IS NULL
+            AND participation_id IN (
+              SELECT id FROM participations
+               WHERE group_id = $1 AND state IN ('RESERVED', 'CONFIRMED')
+                 AND accepted_offer_version_id = $3
+            )`,
+        [groupId, locked.now, oldOfferVersionId],
+      );
       await client.query(
         `UPDATE participations
             SET state = 'INTERESTED', accepted_offer_version_id = NULL, accepted_at = NULL,
@@ -111,6 +153,20 @@ export async function publishOffer(
             AND accepted_offer_version_id = $3`,
         [groupId, locked.now, oldOfferVersionId],
       );
+    }
+    // Outbox (same transaction): every affected member is notified once
+    // that the offer changed (FINAL when the new offer is FINAL, so the
+    // member knows it is now confirmable). Dedupe key is per user +
+    // offer version.
+    for (const row of affected.rows) {
+      await createNotificationInTx(client, {
+        userId: row.user_id,
+        eventType: body.offer.pricingKind === "FINAL" ? "FINAL_OFFER_AVAILABLE" : "OFFER_CHANGED",
+        entityId: offerRow.id,
+        groupId,
+        participationId: row.id,
+        deepLink: groupDeepLink(group.public_slug),
+      });
     }
 
     await writeAudit(client, {

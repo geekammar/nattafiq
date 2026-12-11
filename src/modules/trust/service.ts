@@ -142,13 +142,27 @@ export async function submitReport(opts: {
     if (groupRow.visibility === "PRIVATE") {
       // No leak: a private group the caller cannot see is NOT_FOUND,
       // never FORBIDDEN. The owner and approved members may report.
+      // B02c §5 rule 5: a REVOKED member — or a member with any
+      // participation row (e.g. withdrawn) — may still report. Abuse
+      // reporting is a safety channel, not a commercial action, and
+      // revocation must never be usable to silence a member who wants
+      // to report the organizer. A stranger with no membership and no
+      // participation still gets NOT_FOUND.
       const authorized =
         actor?.userId === groupRow.owner_id ||
         (actor?.userId
           ? (
               await client.query<{ n: string }>(
                 `SELECT COUNT(*) AS n FROM group_memberships
-                  WHERE group_id = $1 AND user_id = $2 AND status = 'APPROVED'`,
+                  WHERE group_id = $1 AND user_id = $2
+                    AND status IN ('APPROVED', 'REVOKED')`,
+                [groupId, actor.userId],
+              )
+            ).rows[0].n !== "0" ||
+            (
+              await client.query<{ n: string }>(
+                `SELECT COUNT(*) AS n FROM participations
+                  WHERE group_id = $1 AND user_id = $2`,
                 [groupId, actor.userId],
               )
             ).rows[0].n !== "0"
@@ -169,6 +183,44 @@ export async function submitReport(opts: {
         throw new ApiError("INTERNAL", "Idempotency record is missing its result");
       }
       return { reportId: idem.resultResourceId };
+    }
+
+    // B02 repair (usability): an accidental double-submit with a FRESH
+    // idempotency key (double-click before the first response lands, or
+    // a retry that regenerates the key — apiFetch used to mint a new
+    // UUID per call) used to create two identical rows, which the live
+    // B01 acceptance observed. An authenticated reporter gets at most
+    // one report per (group, reason, details) per 24h; a repeat returns
+    // the original report id, and the new key is recorded against it so
+    // a later replay of that key is consistent too. This runs inside
+    // the group lock, so concurrent double-submits serialize and the
+    // second sees the first's committed row.
+    // Anonymous reporters have no stable identity to dedupe on
+    // (reporter_id NULL — two different anonymous reporters are
+    // indistinguishable), so they rely on the idempotency key alone;
+    // the form now sends one stable key per form instead of a fresh
+    // UUID per call (see ReportForm). No schema change is needed.
+    if (actor?.userId) {
+      const dup = await client.query<{ id: string }>(
+        `SELECT id FROM abuse_reports
+          WHERE group_id = $1 AND reporter_id = $2 AND reason_code = $3
+            AND details IS NOT DISTINCT FROM $4
+            AND created_at >= clock_timestamp() - interval '24 hours'
+          ORDER BY created_at DESC LIMIT 1`,
+        [groupId, actor.userId, body.reasonCode, body.details ?? null],
+      );
+      const existing = dup.rows[0];
+      if (existing) {
+        await recordIdempotency(client, {
+          actorId,
+          command: "groups.report",
+          key,
+          requestHash,
+          resultCode: "201",
+          resultResourceId: existing.id,
+        });
+        return { reportId: existing.id };
+      }
     }
 
     const inserted = await client.query<{ id: string }>(

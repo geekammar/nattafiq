@@ -9,8 +9,8 @@
  * unit, idempotency, stale offers + acceptance reset, cross-group
  * authorization, private-group privacy, the whole-quantity rule,
  * waitlist FIFO, withdraw freeing capacity, cancel/expiry, invitations,
- * the offer-immutability trigger, and quantity-change clearing
- * acceptance.
+ * the offer-immutability trigger, and quantity amendment preserving
+ * acceptance (ADR-004).
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, afterAll } from "vitest";
@@ -35,7 +35,6 @@ import {
 } from "@/modules/groups/service";
 import { publishOffer } from "@/modules/offers/service";
 import {
-  acceptOffer,
   approveParticipation,
   getMyParticipation,
   joinGroup,
@@ -434,7 +433,12 @@ describe.runIf(hasDb)("B01 commerce core (real PostgreSQL)", () => {
       createInvitation(organizer2(), groupId, {}, key()),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(
-      updateQuantity(b2, joined.participationId, { quantity: 2, offerVersionId: offerId }, key()),
+      updateQuantity(
+        b2,
+        joined.participationId,
+        { quantity: 2, offerVersionId: offerId, amendmentConsent: true },
+        key(),
+      ),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(
       withdrawParticipation(b2, joined.participationId, key()),
@@ -759,9 +763,9 @@ describe.runIf(hasDb)("B01 commerce core (real PostgreSQL)", () => {
     ).rejects.toThrow(/immutable/);
   });
 
-  /* --------------------------- (12) quantity clears acceptance */
+  /* ----------------- (12) quantity amendment preserves acceptance (ADR-004) */
 
-  it("(12) quantity change clears acceptance; accept-offer re-accepts", async () => {
+  it("(12) quantity amendment preserves acceptance and reserved units; no re-accept needed", async () => {
     const { groupId, offerId } = await collectingGroup(FIXTURE_IDS.organizer, { maxUnits: 10 });
     const b = await freshActor();
     const joined = await joinAs(b, groupId, offerId, 1);
@@ -769,22 +773,26 @@ describe.runIf(hasDb)("B01 commerce core (real PostgreSQL)", () => {
     const changed = await updateQuantity(
       b,
       joined.participationId,
-      { quantity: 2, offerVersionId: offerId },
+      { quantity: 2, offerVersionId: offerId, amendmentConsent: true },
       key(),
     );
     expect(changed.quantity).toBe(2);
-    expect(changed.acceptedOfferVersionId).toBeNull();
-    expect(changed.acceptedAt).toBeNull();
+    // ADR-004 (supersedes the old "quantity change clears acceptance"
+    // rule): the explicit amendment preserves the acceptance on the
+    // current offer at the new quantity — no silent revocation, no
+    // re-accept step — and the server recalculates the total.
+    expect(changed.acceptedOfferVersionId).toBe(offerId);
+    expect(changed.acceptedAt).not.toBeNull();
     expect(changed.totalMinor).toBe("2000");
-    const accepted = await acceptOffer(
-      b,
-      joined.participationId,
-      { offerVersionId: offerId, acceptedTerms: true },
-      key(),
+    // The amended units still count in group progress.
+    const full = await getGroupDetail(organizer(), groupId);
+    expect((full as { reservedUnits: number }).reservedUnits).toBe(2);
+    // The amendment is in the audit trail (existing audit_events table).
+    const audit = await pool.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM audit_events WHERE entity_id = $1 AND action = 'participation_quantity_amended'`,
+      [joined.participationId],
     );
-    expect(accepted.state).toBe("RESERVED");
-    expect(accepted.acceptedOfferVersionId).toBe(offerId);
-    expect(accepted.acceptedAt).not.toBeNull();
+    expect(Number(audit.rows[0].n)).toBe(1);
   });
 
   it("roster: owner sees decrypted contacts; listMyGroups shows owned and joined groups", async () => {

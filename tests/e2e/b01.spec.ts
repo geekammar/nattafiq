@@ -10,11 +10,18 @@
  * routes the UI calls.
  *
  * Rate-limit budget: group creation is 5/24h per account. The suite
- * creates 4 groups per project run, split across the two fixture
- * organizers (2 each), so desktop + mobile runs combined stay within
- * budget. Reservations are located by their unique group title, never
- * by list position, because both projects share one database and one
- * set of fixture users.
+ * creates 5 groups per project run, split across three fixture
+ * organizers (ORG_A 2, ORG_B 2, ORG_D 1 — the B02r member-access
+ * CONFIRMING test uses fixture-organizer-4, which b01-refresh.spec.ts
+ * also uses on its own disposable database in CI), so desktop + mobile
+ * runs combined stay within budget. Reservations are located by their
+ * unique group title, never by list position, because both projects
+ * share one database and one set of fixture users.
+ *
+ * B02 repair workstream 4 (member access) extends this file without
+ * adding invitation redeems: the private-invite test below reuses its
+ * single redeem to prove pending-minimal -> approved-member /g/ views,
+ * and the CONFIRMING test opens its round via the API (no redeem).
  *
  * Invitation attempts: this suite uses 1 valid redeem per project run
  * (the private-invite test). Invalid/expired/revoked token messaging
@@ -40,8 +47,10 @@ test.describe.configure({ timeout: 120_000 });
 
 const ORG_A = "fixture-organizer";
 const ORG_B = "fixture-organizer-2";
+const ORG_D = "fixture-organizer-4";
 const BUYER = "fixture-buyer";
 const BUYER2 = "fixture-buyer-2";
+const SUSPENDED = "fixture-suspended-buyer";
 
 function apiHeaders(fixture: string) {
   return { "x-dev-fixture": fixture, "Content-Type": "application/json" };
@@ -125,20 +134,51 @@ function uniqueTitle(prefix: string) {
  * Text assertions auto-wait, so they need no such guard.
  */
 async function waitHydrated(page: Page) {
-  await page.waitForLoadState("networkidle");
+  // networkidle NEVER fires while the Next.js dev HMR websocket is open
+  // (proven by a CI trace: ws://localhost:3000/_next/webpack-hmr stays
+  // connected for the whole page lifetime, and Playwright counts it as
+  // network activity) — so bound it and never fail on it. The real
+  // hydration signal follows: React 19 marks mounted nodes with
+  // __reactFiber$ / __reactProps$ keys (pattern proven in b02-payments).
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+  await page.waitForFunction(
+    () => {
+      for (const el of [document.body, document.querySelector("main")]) {
+        if (!el) continue;
+        for (const k of Object.keys(el)) {
+          if (k.startsWith("__reactFiber$") || k.startsWith("__reactProps$")) return true;
+        }
+      }
+      return false;
+    },
+    { timeout: 30_000 },
+  );
 }
 
 test.describe("B01 landing", () => {
   test("landing CTAs are functional and honest", async ({ page }) => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /نتفق — مع بعض، أرخص/ })).toBeVisible();
-    await expect(page.getByRole("link", { name: "أنشئ مجموعة" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "مجموعاتي" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "حجوزاتي" })).toBeVisible();
+    // Scoped to #main: the B02 mobile bottom nav has its own
+    // "مجموعاتي" / "حجوزاتي" links, so the unscoped role query matches
+    // two elements on mobile (strict-mode violation).
+    const hero = page.locator("#main");
+    await expect(hero.getByRole("link", { name: "أنشئ مجموعة" })).toBeVisible();
+    await expect(hero.getByRole("link", { name: "مجموعاتي" })).toBeVisible();
+    await expect(hero.getByRole("link", { name: "حجوزاتي" })).toBeVisible();
     // No invented listings anywhere on the landing page.
     await expect(page.getByText("لا توجد قائمة عامة للمجموعات")).toBeVisible();
-    await page.getByRole("link", { name: "أنشئ مجموعة" }).click();
-    await expect(page).toHaveURL(/\/groups\/new/);
+    // The CTA honestly points at /groups/new, but a guest is redirected
+    // to /sign-in by that page (server redirect — creating a group
+    // requires a signed-in verified account). Asserting /groups/new was
+    // racy: after hydration the URL is /groups/new only transiently
+    // during client navigation, while before hydration the server 302
+    // goes straight to /sign-in — that is why this failed on slow and
+    // mobile runs. The deterministic guest outcome is /sign-in.
+    await expect(hero.getByRole("link", { name: "أنشئ مجموعة" })).toHaveAttribute("href", "/groups/new");
+    await waitHydrated(page);
+    await hero.getByRole("link", { name: "أنشئ مجموعة" }).click();
+    await expect(page).toHaveURL(/\/sign-in/);
   });
 
   test("no horizontal overflow on desktop and mobile", async ({ page }) => {
@@ -200,11 +240,14 @@ test.describe("B01 public group + join", () => {
     expect(offerVersionId).toBeTruthy();
 
     // Public page: title, group price, progress, no join while signed out.
+    // B02 closure §8 (frictionless auth): the guest CTA is now a button
+    // that opens the auth sheet (intent-preserving) instead of a plain
+    // link to /sign-in — a guest still cannot join before signing in.
     await page.goto(`/g/${group.slug}`);
     await waitHydrated(page);
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(page.getByText("الدفع عند الاستلام")).toBeVisible();
-    await expect(page.getByRole("link", { name: "تسجيل الدخول" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "تسجيل الدخول للانضمام" })).toBeVisible();
 
     // Join as buyer.
     await setFixture(page, BUYER);
@@ -227,41 +270,41 @@ test.describe("B01 public group + join", () => {
     // acceptance server-side, so the offer shows as accepted here.
     await expect(page.getByText("قبلتَ العرض الحالي.")).toBeVisible();
 
-    // Quantity change. Wait for hydration after the client-side
-    // navigation (a pre-hydration fill would be wiped by React), then
-    // assert the client-side total preview updates before submitting.
-    await page.waitForLoadState("networkidle");
+    // Quantity amendment (ADR-004): one explicit step — the form
+    // shows the current quantity, unit price and new total, and the
+    // save button stays disabled until the amendment consent is
+    // checked. With consent the acceptance is PRESERVED at the new
+    // quantity (no re-accept step) and the total is server-recalculated.
+    await waitHydrated(page);
     await page.locator("#res-quantity").fill("3");
-    await expect(page.getByText("٤٥٠")).toBeVisible();
+    // The "٤٥٠" total appears twice (total line + consent label) — scope to the total line.
+    await expect(
+      page.locator("form[aria-label='تغيير الكمية'] p", { hasText: /الإجمالي الجديد: / }),
+    ).toContainText("٤٥٠");
+    await expect(page.getByRole("button", { name: "حفظ الكمية" })).toBeDisabled();
+    await page.getByLabel(/أوافق على الكمية المعدَّلة/).check();
     await page.getByRole("button", { name: "حفظ الكمية" }).click();
-    // Changing the quantity clears the acceptance — re-acceptance is required.
-    await expect(page.getByText("لم تقبل العرض الحالي بعد")).toBeVisible({ timeout: 15000 });
-    await expect(page.locator("#res-quantity")).toHaveValue("3");
-    await waitHydrated(page); // quantity save reloaded the page
-
-    // Accept the current offer.
-    await page.getByLabel(/قرأت العرض الحالي/).check();
-    await page.getByRole("button", { name: "أقبل العرض الحالي" }).click();
-    // Generous timeout: the first hit on the accept-offer route in
-    // the dev server compiles it, which is slow on throttled CI/sandbox
-    // CPUs (the same 15s the quantity-change assertion above uses).
+    // Acceptance preserved — no "not accepted yet" banner, no re-accept form.
     await expect(page.getByText("قبلتَ العرض الحالي.")).toBeVisible({ timeout: 15000 });
+    await expect(page.locator("#res-quantity")).toHaveValue("3");
+    await expect(page.getByRole("button", { name: "أقبل العرض الحالي" })).toHaveCount(0);
     await waitHydrated(page);
 
     // Withdraw.
     await page.getByRole("button", { name: "انسحب من المجموعة" }).click();
     await expect(page.getByText("منسحب")).toBeVisible();
 
-    // Organizer cancels the group; the public page then renders the
-    // same neutral not-found state as for unknown/private slugs (the
-    // service returns null for non-collecting groups by design).
+    // Organizer cancels the group. B02 repair (workstream 4): a
+    // cancelled public group still opens and displays its status
+    // instead of becoming a misleading dead link; joining stays closed.
     const detail = await apiGet(request, `/api/v1/groups/${group.id}`, ORG_B);
     await apiPost(request, `/api/v1/groups/${group.id}/cancel`, ORG_B, {
       expectedRevision: detail.revision,
       reason: "اختبار إلغاء",
     });
     await page.goto(`/g/${group.slug}`);
-    await expect(page.getByText("المجموعة غير موجودة")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("أُلغيت هذه المجموعة.")).toBeVisible();
     await expect(page.getByRole("button", { name: "انضم الآن" })).toHaveCount(0);
   });
 
@@ -297,6 +340,14 @@ test.describe("B01 private invite", () => {
     await page.getByRole("button", { name: "إرسال طلب الانضمام" }).click();
     await expect(page.getByText("طلبك قيد المراجعة.")).toBeVisible();
 
+    // B02 repair (workstream 4): a pending applicant opening /g/ sees
+    // ONLY their minimal status — no title, no offer, no member data.
+    await page.goto(`/g/${published.slug}`);
+    await waitHydrated(page);
+    await expect(page.getByText("طلبك بانتظار موافقة المنظم")).toBeVisible();
+    await expect(page.getByText(title)).toHaveCount(0);
+    await expect(page.getByText("مورد اختبار")).toHaveCount(0);
+
     // Organizer dashboard shows the pending approval and approves it.
     await setFixture(page, ORG_A);
     await page.goto(`/my-groups/${published.id}`);
@@ -305,8 +356,106 @@ test.describe("B01 private invite", () => {
     await expect(page.getByText("بانتظار موافقتك: 1 طلب انضمام")).toBeVisible();
     await page.getByRole("button", { name: "موافقة" }).first().click();
     await expect(page.getByText("يحتاج إجراءً الآن:")).toHaveCount(0, { timeout: 15000 });
+
+    // B02 repair (workstream 4): the approved member now opens /g/ —
+    // the Defect 4 case — with their reservation card, including on a
+    // fresh load. Private metadata stays neutral (page title).
+    await setFixture(page, BUYER2);
+    await page.goto(`/g/${published.slug}`);
+    await waitHydrated(page);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText("حجزك الحالي")).toBeVisible();
+    await expect(page.getByText("قبلتَ العرض الحالي.")).toBeVisible();
+    expect(await page.title()).toBe("نتفق — مع بعض، أرخص");
+    await page.goto(`/g/${published.slug}`);
+    await expect(page.getByText("حجزك الحالي")).toBeVisible();
+
+    // A stranger still gets the same neutral 404 — no existence leak.
+    await setFixture(page, BUYER);
+    await page.goto(`/g/${published.slug}`);
+    await waitHydrated(page);
+    await expect(page.getByText("المجموعة غير موجودة")).toBeVisible();
+    await expect(page.getByText(title)).toHaveCount(0);
+    await expect(page.getByText("الدفع عند الاستلام")).toHaveCount(0);
+    expect(await page.title()).toBe("نتفق — مع بعض، أرخص");
+
+    // A suspended account is denied member access the same way.
+    await setFixture(page, SUSPENDED);
+    await page.goto(`/g/${published.slug}`);
+    await expect(page.getByText("المجموعة غير موجودة")).toBeVisible();
+    await expect(page.getByText(title)).toHaveCount(0);
+
+    // The in-app links that point members at /g/ resolve too: the
+    // my-groups list, the my-reservations list, and the reservation
+    // detail actions (participation-actions.tsx).
+    await setFixture(page, BUYER2);
+    await page.goto("/my-groups");
+    await waitHydrated(page);
+    await page.locator("li", { hasText: title }).getByRole("link", { name: "عرض المجموعة" }).click();
+    await expect(page).toHaveURL(/\/g\//);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await page.goto("/my-reservations");
+    await waitHydrated(page);
+    await page.locator("li", { hasText: title }).getByRole("link", { name: "صفحة المجموعة" }).click();
+    await expect(page).toHaveURL(/\/g\//);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await page.goto("/my-reservations");
+    await waitHydrated(page);
+    await page.locator("li", { hasText: title }).getByRole("link", { name: "التفاصيل" }).click();
+    await expect(page).toHaveURL(/\/my-reservations\//);
+    await page.getByRole("link", { name: "عرض صفحة المجموعة" }).click();
+    await expect(page).toHaveURL(/\/g\//);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
   });
 
+});
+
+test.describe("B02r member access — public CONFIRMING group", () => {
+  test("public CONFIRMING group still opens; member card on fresh load; suspended viewer sees public only", async ({
+    page,
+    request,
+  }) => {
+    const title = uniqueTitle("منتج تأكيد اختبار");
+    const { group, offerVersionId } = await createPublishedGroup(request, ORG_D, title);
+    // Buyer joins qty 2 (minUnits 2) to reach the minimum, then the
+    // organizer opens a confirmation round -> CONFIRMING.
+    await apiPost(request, `/api/v1/groups/${group.id}/join`, BUYER, {
+      quantity: 2,
+      offerVersionId,
+      acceptedTerms: true,
+    });
+    const detail = await apiGet(request, `/api/v1/groups/${group.id}`, ORG_D);
+    await apiPost(request, `/api/v1/groups/${group.id}/confirmation-rounds`, ORG_D, {
+      expectedRevision: detail.revision,
+      offerVersionId,
+      deadline: futureDeadline(2),
+    });
+
+    // Guest: the group still opens, its status is shown, joining is closed.
+    await page.goto(`/g/${group.slug}`);
+    await waitHydrated(page);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText("بانتظار التأكيد", { exact: true })).toBeVisible();
+    await expect(page.getByText("المجموعة في مرحلة التأكيد — الانضمام مغلق حاليًا.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "انضم الآن" })).toHaveCount(0);
+
+    // Approved member: reservation card, including on a fresh load.
+    await setFixture(page, BUYER);
+    await page.goto(`/g/${group.slug}`);
+    await waitHydrated(page);
+    await expect(page.getByText("حجزك الحالي")).toBeVisible();
+    await expect(page.getByText("قبلتَ العرض الحالي.")).toBeVisible();
+    await page.goto(`/g/${group.slug}`);
+    await expect(page.getByText("حجزك الحالي")).toBeVisible();
+
+    // Suspended viewer: the public projection only — no member treatment.
+    await setFixture(page, SUSPENDED);
+    await page.goto(`/g/${group.slug}`);
+    await waitHydrated(page);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText("حجزك الحالي")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "انضم الآن" })).toHaveCount(0);
+  });
 });
 
 test.describe("B01 waitlist + offer re-acceptance", () => {

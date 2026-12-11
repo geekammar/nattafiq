@@ -220,6 +220,24 @@ export class DevFixtureAdapter implements AuthAdapter {
       },
     ],
     [
+      // Suspended buyer — B02 repair workstream 4 (member-access e2e):
+      // an approved member whose account is suspended must be denied
+      // member access (neutral 404 on private groups, public projection
+      // at most on public groups). Dev-fixture only, never production.
+      "fixture-suspended-buyer",
+      {
+        userId: "00000000-0000-4000-8000-000000000008",
+        issuer: "dev-fixture",
+        authSubject: "fixture-suspended-buyer",
+        displayName: "مشترٍ موقوف تجريبي",
+        verified: true,
+        suspended: true,
+        isAdmin: false,
+        mfaVerified: false,
+        adminReverifiedAt: null,
+      },
+    ],
+    [
       // Third/fourth organizers — used ONLY by the refresh e2e suite
       // (tests/e2e/b01-refresh.spec.ts) so its group creations do not
       // share the 5/24h per-account budget with b01.spec.ts.

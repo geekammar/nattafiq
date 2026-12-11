@@ -85,7 +85,7 @@ export default async function MyReservationsPage() {
                 </h2>
               </Link>
               <p className="mt-1 text-sm text-muted">
-                الكمية: {r.quantity} وحدة — ينتهي التجميع {formatDate(r.collectionDeadline)}
+                الكمية: {r.quantity} وحدة — ينتهي التجميع {formatDate(r.collectionDeadline)} (بتوقيت القاهرة)
               </p>
               {needsAction(r) ? (
                 <p className="mt-2 text-sm font-bold text-warning">

@@ -20,16 +20,24 @@ describe("error envelope", () => {
 });
 
 describe("endpoint manifest", () => {
-  it("has healthz + all 27 B01 endpoints implemented; B02 stays manifest-only", () => {
+  it("has healthz + all 27 B01 endpoints + all 27 B02 endpoints implemented", () => {
     const implemented = ENDPOINT_MANIFEST.filter((e) => e.status === "IMPLEMENTED");
-    expect(implemented).toHaveLength(28);
+    expect(implemented).toHaveLength(55);
     expect(implemented.filter((e) => e.batch === "B01")).toHaveLength(27);
     expect(implemented.filter((e) => e.batch === "B00")).toHaveLength(1);
+    expect(implemented.filter((e) => e.batch === "B02")).toHaveLength(27);
     expect(implemented.find((e) => e.method === "GET" && e.path === "/healthz")).toBeDefined();
     const b02 = ENDPOINT_MANIFEST.filter((e) => e.batch === "B02");
-    expect(b02.length).toBeGreaterThan(0);
-    expect(b02.every((e) => e.status === "NOT_IMPLEMENTED")).toBe(true);
-    expect(ENDPOINT_MANIFEST.filter((e) => e.status === "NOT_IMPLEMENTED").length).toBe(b02.length);
+    expect(b02.length).toBe(27);
+    expect(b02.every((e) => e.status === "IMPLEMENTED")).toBe(true);
+    expect(ENDPOINT_MANIFEST.filter((e) => e.status === "NOT_IMPLEMENTED")).toHaveLength(0);
+    // B02c §5 (C20): the membership-revocation endpoint is the 26th
+    // B02 entry — owner-only, idempotency required.
+    expect(
+      implemented.find(
+        (e) => e.method === "POST" && e.path === "/groups/:id/members/:userId/revoke",
+      ),
+    ).toMatchObject({ actor: "O", idempotency: "required", ownerModule: "modules/participation" });
   });
 
   it("has no duplicate method+path entries", () => {
@@ -38,15 +46,22 @@ describe("endpoint manifest", () => {
   });
 
   it("requires idempotency on every sensitive business mutation", () => {
-    // The single exception is the analytics-only share-intent endpoint
-    // (C14): it changes no business state, so no idempotency key is
-    // required for it. Every other mutation requires one.
+    // The exceptions are the analytics-only share-intent and
+    // funnel-event endpoints (C14/C21): they change no business
+    // state, so no idempotency key is required for them. Every other
+    // mutation requires one.
     const mutations = ENDPOINT_MANIFEST.filter(
-      (e) => e.method !== "GET" && e.path !== "/groups/:id/share-intent",
+      (e) =>
+        e.method !== "GET" &&
+        e.path !== "/groups/:id/share-intent" &&
+        e.path !== "/groups/:id/funnel-event",
     );
     expect(mutations.every((e) => e.idempotency === "required")).toBe(true);
     const shareIntent = ENDPOINT_MANIFEST.find((e) => e.path === "/groups/:id/share-intent");
     expect(shareIntent?.ownerModule).toBe("modules/analytics");
+    const funnelEvent = ENDPOINT_MANIFEST.find((e) => e.path === "/groups/:id/funnel-event");
+    expect(funnelEvent?.ownerModule).toBe("modules/analytics");
+    expect(funnelEvent?.batch).toBe("B02");
   });
 });
 

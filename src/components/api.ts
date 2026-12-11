@@ -21,12 +21,16 @@ export class ApiClientError extends Error {
 
 export async function apiFetch<T>(
   path: string,
-  init: { method?: string; body?: unknown; idempotent?: boolean } = {},
+  init: { method?: string; body?: unknown; idempotent?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const method = init.method ?? "GET";
   if (init.idempotent ?? (method !== "GET")) {
-    headers["Idempotency-Key"] = crypto.randomUUID();
+    // A caller may pass a stable key for one logical submission
+    // (e.g. ReportForm: one key per form, so a double-click replays
+    // instead of creating a duplicate). Otherwise a fresh UUID per
+    // call, as before — each new command gets its own key.
+    headers["Idempotency-Key"] = init.idempotencyKey ?? crypto.randomUUID();
   }
   const res = await fetch(path, {
     method,

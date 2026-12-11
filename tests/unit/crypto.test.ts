@@ -41,6 +41,24 @@ describe("payment-instructions crypto (AES-256-GCM)", () => {
     expect(fingerprintMatches(tampered.ciphertext, enc.fingerprint)).toBe(false);
   });
 
+  it("rejects a stored key version that is not the current one", () => {
+    vi.stubEnv("PAYMENT_INSTRUCTIONS_KEY_V1", KEY);
+    const enc = encryptPaymentField("secret", "group-1", "offer-1", "instructions");
+    expect(enc.keyVersion).toBe(1);
+    // A row encrypted under a rotated-out (or future) key version
+    // must fail explicitly — never be attempted with the current key.
+    const wrongVersion = { ...enc, keyVersion: 2 };
+    expect(() => decryptPaymentField(wrongVersion, "group-1", "offer-1", "instructions")).toThrow(
+      /Unsupported payment instructions key version/,
+    );
+    const missingVersion = { ...enc, keyVersion: 0 };
+    expect(() => decryptPaymentField(missingVersion, "group-1", "offer-1", "instructions")).toThrow(
+      /Unsupported payment instructions key version/,
+    );
+    // The current version still decrypts.
+    expect(decryptPaymentField(enc, "group-1", "offer-1", "instructions")).toBe("secret");
+  });
+
   it("missing key disables the mode instead of storing plaintext", () => {
     vi.stubEnv("PAYMENT_INSTRUCTIONS_KEY_V1", "");
     vi.stubEnv("FEATURE_PRIVATE_EXTERNAL_PAYMENT", "true");

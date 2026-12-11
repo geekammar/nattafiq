@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   confirmParticipationSchema,
   createGroupSchema,
+  funnelEventSchema,
   healthResponseSchema,
   joinGroupSchema,
   offerPayloadSchema,
   paymentInstructionsSchema,
+  quantityPatchSchema,
   reportAbuseSchema,
 } from "@/shared/contracts";
 
@@ -86,6 +88,22 @@ describe("Zod contracts (strict: unknown keys rejected)", () => {
     ).toBe(true);
   });
 
+  it("quantity amendment requires the current offer version AND explicit consent (ADR-004)", () => {
+    const base = {
+      quantity: 2,
+      offerVersionId: "00000000-0000-4000-8000-000000000001",
+      amendmentConsent: true,
+    };
+    expect(quantityPatchSchema.safeParse(base).success).toBe(true);
+    // Missing consent: refused — the amendment is never implied.
+    const { amendmentConsent: _omitted, ...noConsent } = base;
+    void _omitted;
+    expect(quantityPatchSchema.safeParse(noConsent).success).toBe(false);
+    expect(quantityPatchSchema.safeParse({ ...base, amendmentConsent: false }).success).toBe(false);
+    expect(quantityPatchSchema.safeParse({ ...base, offerVersionId: "not-a-uuid" }).success).toBe(false);
+    expect(quantityPatchSchema.safeParse({ ...base, quantity: 0 }).success).toBe(false);
+  });
+
   it("health response shape validates", () => {
     expect(
       healthResponseSchema.safeParse({
@@ -95,5 +113,19 @@ describe("Zod contracts (strict: unknown keys rejected)", () => {
         time: new Date().toISOString(),
       }).success,
     ).toBe(true);
+  });
+
+  it("funnel events accept only the four client funnel names (C21)", () => {
+    for (const event of ["group_viewed", "join_intent", "auth_started", "auth_completed"]) {
+      expect(funnelEventSchema.safeParse({ event }).success).toBe(true);
+    }
+    // Reservation completion is server-side only (reservation_created)
+    // and must never arrive through this endpoint.
+    expect(funnelEventSchema.safeParse({ event: "reservation_completed" }).success).toBe(false);
+    expect(funnelEventSchema.safeParse({ event: "reservation_created" }).success).toBe(false);
+    expect(funnelEventSchema.safeParse({ event: "share_clicked" }).success).toBe(false);
+    // Strict: no quantity, identity, or extra payload smuggled in.
+    expect(funnelEventSchema.safeParse({ event: "group_viewed", quantity: 3 }).success).toBe(false);
+    expect(funnelEventSchema.safeParse({ event: "group_viewed", userId: "u1" }).success).toBe(false);
   });
 });

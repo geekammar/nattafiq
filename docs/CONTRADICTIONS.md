@@ -181,6 +181,8 @@ that wins. Nothing here is silently resolved. The source documents in
 - **Wins:** Product Strategy §10 (event list) + B01 mission §6; no
   existing contract is altered.
 
+## C12 — Clerk Core 3 removed `<SignedIn>` / `<SignedOut>`
+
 - **Conflict:** The Clerk verification (docs + installed types at the
   time) described the standard v6/v7 API including `<SignedIn>` and
   `<SignedOut>` control components. The installed `@clerk/nextjs`
@@ -196,3 +198,176 @@ that wins. Nothing here is silently resolved. The source documents in
 - **Wins:** Installed package source
   (`node_modules/@clerk/nextjs/dist/esm/removedControlComponents.js`)
   and the Vercel build log of deployment `GQirvJKAR2gxzUyb68nGWzCi1wJz`.
+
+## C15 — Payment-report dispute actor: manifest says participant only, Technical Design §5 says participant or organizer
+
+- **Conflict:** The endpoint manifest
+  (`src/shared/endpoint-manifest.ts`, derived from Technical Design §5)
+  labels `POST /payment-reports/:id/dispute` as actor **M** (participant)
+  only, while the Technical Design §5 table itself lists the actor as
+  **M/O** (participant or organizer) and its §5 text says a disputed
+  state is audited without restricting the actor.
+- **Resolution:** Follow the manifest (participant only) unless the
+  reviewer decides otherwise. Rationale: a dispute is a challenge by the
+  party who reported or paid; the organizer already has the
+  acknowledge/resolve controls, so giving the organizer a dispute action
+  as well adds a second path to the same state with no defined
+  difference in effect. The Zod contract
+  (`disputePaymentReportSchema`: `{ reasonCode }`) is actor-neutral, so
+  widening the actor later needs no contract change — only an ACL change
+  in the route. No source document is edited.
+- **Wins:** The manifest (executable source of truth for
+  `docs/API_CONTRACTS.md`) until the reviewer rules otherwise; flagged
+  here so the decision is explicit, not silent.
+
+## C16 — Notification, invitation-list, and founder-console endpoints are B02 contract additions not present in Technical Design §5
+
+- **Conflict/uncertainty:** Technical Design §5 defines no endpoints for
+  notifications (`GET /notifications`, `GET /notifications/:id`,
+  `POST /notifications/:id/read`, `POST /notifications/read-all`,
+  `POST /push-subscriptions`, `DELETE /push-subscriptions/:id`), no
+  `GET /groups/:id/invitations` list endpoint, and no
+  `GET /admin/console` founder-console endpoint. The B02 mission (§5/§6)
+  requires all three areas, and the B02 briefing (§1c/§1d/§1e) confirms
+  none of them exists in the manifest or the source docs.
+- **Resolution:** Add them as additive B02 contract entries in
+  `src/shared/endpoint-manifest.ts` and `docs/API_CONTRACTS.md`, marked
+  NOT_IMPLEMENTED, following the C14 precedent (additive endpoint,
+  documented as such; no existing contract altered). Supporting schema:
+  migration 0004 adds `notifications` and `push_subscriptions`
+  (user-scoped, dedupe-key unique, endpoint unique); invitation listing
+  needs no schema change (read-only over existing `invitations`); the
+  founder console needs no schema change (queries over existing tables +
+  `product_events`). The list endpoint returns invitation metadata only
+  — never tokens (stored as SHA-256 hashes, returned once at creation).
+  Source docs are not edited.
+- **Wins:** B02 mission §5/§6 + B02 briefing §1c/§1d/§1e; C14 precedent
+  for additive endpoints.
+
+## C20 — Membership-revocation endpoint is a B02c contract addition not present in Technical Design §5
+
+- **Conflict/uncertainty:** Technical Design §5 defines no endpoint for
+  revoking an approved member's membership (`POST
+  /groups/:id/members/:userId/revoke`). The focused security review
+  (2026-12-05) found membership suspension does not exist
+  (`membership_status` is PENDING/APPROVED/REVOKED only) and the B02c
+  closure mission §5 requires an explicit, authorized membership
+  management operation where required, with a post-execution guard.
+- **Resolution:** Add it as an additive B02 contract entry in
+  `src/shared/endpoint-manifest.ts` and `docs/API_CONTRACTS.md`,
+  following the C14/C16 precedent (additive endpoint, documented as
+  such; no existing contract altered). No schema change: it operates
+  on the existing `group_memberships` / `participations` /
+  `confirmations` / `audit_events` / `notifications` tables. The
+  decision NOT to add a membership SUSPENDED state is recorded in
+  `docs/ADR-005-membership-policy.md`, not here: revocation +
+  re-admission already covers temporary removal. Source docs are not
+  edited.
+- **Wins:** B02c closure mission §5; C14/C16 precedent for additive
+  endpoints.
+
+## C17 — PWA vs. "no native app" is not a conflict
+
+- **Conflict (apparent only):** The MVP guardrails (AGENTS.md, Product
+  Strategy) forbid native mobile apps, while the founder-approved PWA
+  decision (2026-11-29) makes Nattafiq a mobile-first Progressive Web
+  App with installation, a manifest, and a service worker.
+- **Resolution:** No conflict. A PWA is a web app with optional
+  installation, not a native app: links, offers, auth, and joining work
+  without installation; there is no app-store binary, no native shell,
+  and no native-only capability. The "no native mobile app" guardrail
+  stands unchanged; the PWA decision is recorded as an approved addition
+  to the MVP launch scope, not as an exception to the guardrail.
+- **Wins:** Founder PWA decision (2026-11-29 ~23:28 EET); the "no native
+  app" guardrail as written.
+
+## C18 — GET /groups/:id now serves guests the public projection; public groups stay viewable past COLLECTING
+
+- **Conflict:** Technical Design §5 restricts `GET /groups/:id` to
+  actor O/M (authorized detail; pending sees only their status) and
+  `GET /groups/public/:slug` to "public active only". The B02
+  integrated repair (founder-authorized 2026-12-02 ~00:26 EET, "fix
+  defects first") changes both: `GET /api/v1/groups/:id` now returns
+  the role-scoped view — guests on a published public group get the
+  public projection instead of 401 — and published public groups stay
+  viewable across COLLECTING, CONFIRMING, ORDERED, FULFILLING and
+  terminal states, showing title + status (expired/cancelled display
+  their status) instead of becoming dead links. The same rules drive
+  the `/g/[slug]` page via the shared module
+  `src/modules/groups/access.ts`, so page and API cannot disagree.
+- **Resolution:** The change is intentional per the founder's
+  requirements (live B01 acceptance defect 4: an approved private
+  member could not open the group page; public groups leaving
+  collecting became dead links) and was accepted by coordinator
+  decision at integration: cancelled groups showing title + status
+  instead of 404 is intentional, not a leak — no payment
+  instructions, member identities, or private contact appear in any
+  view, and unknown slugs / private groups for strangers / drafts
+  for non-owners / suspended groups still return the same neutral
+  404. `getGroupDetail` (used by the organizer dashboard and
+  reservation pages) keeps its historic semantics: full detail for
+  owner / approved member, minimal shape for pending, NOT_FOUND
+  otherwise. Documented in `docs/API_CONTRACTS.md` ("Group read
+  access") and `src/shared/endpoint-manifest.ts` (GET /groups/:id).
+  Source docs are not edited.
+- **Wins:** Founder-authorized integrated repair (2026-12-02); live
+  acceptance defect 4; coordinator integration decision.
+
+
+
+- **Conflict:** The focused security review (2026-12-05) recorded a
+  MEDIUM FAIL: there is no read path for historical agreements — only
+  the current offer is returned, `GET /groups/:id/offers` is
+  POST-only, and `getConfirmationStatus` returns only the open round.
+  Technical Design §5 defines no history endpoint, so adding one is
+  an additive contract change.
+- **Resolution:** Add two additive B02 endpoints following the C14/C16
+  precedent (additive endpoint, documented as such; no existing
+  contract altered): `GET /groups/:id/history` (role-scoped like
+  `GET /groups/:id` — owner gets per-participant records, approved
+  member gets only their own confirmations, anyone on a published
+  public group gets the aggregate history, otherwise neutral 404) and
+  `GET /me/history` (the caller's own agreement records only, cursor
+  paginated). No migration was needed: the records already exist and
+  are immutable by design — offer_versions (0003 trigger),
+  confirmation_rounds + confirmations (never deleted, invalidated_at
+  stamps superseded rows), fulfillment_orders + fulfillment_items
+  (frozen snapshots at execution). The same workstream fixes the
+  misleading zero reservation counts on ORDERED / terminal groups:
+  group detail, public DTO, and my-groups summaries now fall back to
+  the executed order's frozen quantity_total (and item count) once a
+  group is executed, because live RESERVED/CONFIRMED counts read 0
+  after participations move to ORDERED / NOT_SELECTED. No payment
+  instructions, private contact, or invitation tokens appear in any
+  history DTO; the order's externalReference is owner-only. Source
+  docs are not edited.
+- **Wins:** Founder-authorized B02 final closure (2026-12-05), §4;
+  focused security review MEDIUM FAIL 2; live-acceptance requirement
+  for accurate historical quantities on ordered/completed groups.
+
+## C21 — Frictionless-auth funnel events have no endpoint in Technical Design §5
+
+- **Conflict/uncertainty:** The founder-approved frictionless-auth
+  decision requires privacy-preserving funnel events (group view, join
+  intent, auth start, auth completion, reservation completion), but
+  Technical Design §5 defines no endpoint for recording them. The
+  manifest must not invent incompatible endpoints.
+- **Resolution:** B02 final closure (§8) adds one additive analytics
+  endpoint, `POST /groups/:id/funnel-event`, following the C14
+  precedent (additive endpoint, documented as such; no existing
+  contract altered). It records only the first four events, for public
+  ACTIVE groups only (unknown / private / suspended groups are a
+  neutral NOT_FOUND, like share-intent), with no quantity, identity,
+  token or personal data — the actor is stored pseudonymously — and
+  deduplicated per event + group + actor + UTC day. Reservation
+  completion needs no new endpoint: it is the existing server-side
+  `reservation_created` product event emitted inside the join
+  transaction (`src/modules/participation/service.ts`), so the funnel's
+  last step can never be faked, duplicated, or lost by a client that
+  closes the tab mid-join; unknown-price interest maps to the existing
+  `interest_created` event. Funnel counts are surfaced in the founder
+  summary (`getFounderSummary`, counts only, no per-user data).
+  Documented in `docs/API_CONTRACTS.md` and
+  `src/shared/endpoint-manifest.ts`.
+- **Wins:** Founder-approved frictionless-auth decision; B02 closure
+  §8; C14 precedent for additive analytics endpoints.

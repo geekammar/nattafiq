@@ -82,6 +82,15 @@ export function decryptPaymentField(
   offerVersionId: string,
   field: string,
 ): string {
+  // The stored key_version is authoritative: a row encrypted under
+  // a different (e.g. rotated-out or future) key version must never
+  // be decrypted with the current key — a version mismatch is a
+  // hard failure, not a silent attempt with the wrong key. This is
+  // the check callers used to skip: the version travelled in the
+  // EncryptedField / DB row but was never compared before decrypt.
+  if (encrypted.keyVersion !== PAYMENT_INSTRUCTIONS_KEY_VERSION) {
+    throw new Error("Unsupported payment instructions key version");
+  }
   const key = getPaymentKey();
   if (!key) {
     throw new Error("Payment instructions key is not configured");

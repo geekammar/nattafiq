@@ -31,6 +31,11 @@ export default function AuthHeader() {
         <a href="/account" className="rounded-md px-3 py-2 text-sm font-medium text-text hover:text-primary">
           حسابي
         </a>
+        {/* Sign-out destination is Clerk's default ("/"); the
+            deterministic part of the B02f round-2 sign-out fix lives
+            in PwaSignOutCleaner (hard reload after sign-out), because
+            this Clerk version exposes no afterSignOutUrl prop on
+            <UserButton />. */}
         <UserButton />
       </Show>
     </div>

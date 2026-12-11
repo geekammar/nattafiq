@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getSafeReturnUrl } from "@/lib/safe-redirect";
+import { getSafeReturnUrl, withRedirectUrl } from "@/lib/safe-redirect";
 
 describe("getSafeReturnUrl", () => {
   it("allows same-origin relative paths", () => {
@@ -23,5 +23,22 @@ describe("getSafeReturnUrl", () => {
   it("uses the first value of an array and a custom fallback", () => {
     expect(getSafeReturnUrl(["/admin", "/account"])).toBe("/admin");
     expect(getSafeReturnUrl("https://evil.example.com", "/admin")).toBe("/admin");
+  });
+});
+
+describe("withRedirectUrl", () => {
+  it("appends the validated return URL to an auth page path", () => {
+    expect(withRedirectUrl("/sign-up", "/g/abc123")).toBe("/sign-up?redirect_url=%2Fg%2Fabc123");
+    expect(withRedirectUrl("/sign-in", "/g/abc123")).toBe("/sign-in?redirect_url=%2Fg%2Fabc123");
+  });
+
+  it("falls back to the default when the return URL is unsafe or missing", () => {
+    expect(withRedirectUrl("/sign-up", "https://evil.example.com")).toBe(
+      "/sign-up?redirect_url=%2Faccount",
+    );
+    expect(withRedirectUrl("/sign-up", undefined)).toBe("/sign-up?redirect_url=%2Faccount");
+    expect(withRedirectUrl("/sign-in", "//evil.example.com")).toBe(
+      "/sign-in?redirect_url=%2Faccount",
+    );
   });
 });
